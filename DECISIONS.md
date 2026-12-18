@@ -44,3 +44,9 @@
   - Demo fit (4,940 driven 5-tick chunks): 3 numbers per joint miss by `0.03-0.07°` typically, `0.2-0.4°` worst 1% (gripper `0.6-1.0°`).
   - Offline A/B on session 225010 (train eps 2-22, test eps 23-28, 8,000 steps each, same seed): direction changes >0.1° inside a plan `5.15 -> 0.01`; stitched raw-command reversals >0.3° `23.0/s -> 9.7/s`; held-out error vs the driver `3.2-5.4° -> 2.7-4.7°` (slot 0 to slot 4); gap at the handoff unchanged `1.38° -> 1.39°`.
   - Hardware: not yet run.
+
+## Gate 3c — Handoff between plans: last command as a network input (`model.py` + `runtime.py`)
+- **Problem / Trade-off:** After the curve output (session 20261217_214523) every remaining command reversal sat at a plan handoff (743 of 744 over 0.3°). Each plan is anchored to the measured position, which trails the last command, so the new plan's slot 0 disagrees with the command sent on the same tick (~1.0° lift/elbow typical, ~3° worst tenth).
+- **Options:** (1) seam decay back on; (2) the paper's cubic blend; (3) pin the curve's start to the last command; (4) give the network the last command as an input, either replacing the measured position or alongside it; (5) plan every tick and average (ACT-style).
+- **Choice + What We Gave Up:** (4), alongside the measured position (6 more inputs; in training it is slot 0 of the chunk, always a human-driven slot). Gave up: old checkpoints, and some reliance on the cameras (the known risk that the network continues its own motion).
+- **Measured Before / After (offline, session 225010, train eps 2-22, test eps 23-28, 8,000 steps each):** gap at 720 logged handoffs `1.16° -> 0.53°` median (elbow `2.7° -> 1.2°` mean); joint-handoffs that reverse >0.3° `32% -> 23%`; held-out error vs the driver `2.7-4.6° -> 1.5-3.4°`; travel error unchanged `2.44°`; plan end point shift when the image is swapped for another moment `2.65° -> 1.65°` (less reliance on the image). The gap is halved, not removed. Hardware: not yet run.

@@ -53,7 +53,8 @@ class Denoiser(nn.Module):
         super().__init__()
         self.fourier = nn.Parameter(torch.randn(1, 64) * 0.2)
         self.condition = nn.Sequential(nn.Linear(128, 256), nn.SiLU(), nn.Linear(256, 256))
-        self.input_layer = nn.Linear(chunk_dim + 512 + 6 + 256, 512)
+        # inputs: noisy plan + image features (512) + measured joints (6) + last command sent (6) + noise level (256)
+        self.input_layer = nn.Linear(chunk_dim + 512 + 6 + 6 + 256, 512)
         self.blocks = nn.ModuleList(
             [
                 nn.Sequential(
@@ -296,7 +297,7 @@ class LivePolicy(nn.Module):
         self.register_buffer("q_std", torch.ones(6, dtype=torch.float32))
         self.register_buffer("a_mean", torch.zeros(6, dtype=torch.float32))
         self.register_buffer("a_std", torch.ones(6, dtype=torch.float32))
-        # Curve-number scaling, (3, 6) = (start, speed, bend) x joint. a_mean/a_std are kept for stats.json only.
+        # Curve-number scaling, (3, 6) = (start, speed, bend) x joint. a_mean/a_std scale the last-command input.
         self.register_buffer("c_mean", torch.zeros(CURVE_ORDER, 6, dtype=torch.float32))
         self.register_buffer("c_std", torch.ones(CURVE_ORDER, 6, dtype=torch.float32))
 
@@ -366,15 +367,21 @@ class LivePolicy(nn.Module):
     def predict_chunks(
         self,
         patches: torch.Tensor,   # (1, 2, 384, 10, 10)
-        joints: torch.Tensor,    # (1, 6) raw follower joints
+        joints: torch.Tensor,    # (1, 6) raw follower joints (measured)
         noise: torch.Tensor | None = None,
+        last_cmd: torch.Tensor | None = None,  # (1, 6) command sent to the follower on this tick
     ) -> torch.Tensor:
+        """Sample 8 candidate plans. `last_cmd` is the command sent on the snapshot tick (= slot 0 of the
+        plan), so the plan can start where the commands are, not where the lagging arm is. If omitted,
+        the measured joints stand in for it (offline scripts only; the control loop always passes it)."""
         device = patches.device
         if noise is None:
             noise = torch.randn(11, 8, CURVE_DIM, device=device, dtype=torch.float32)
         z = self.spatial_head(patches.float())
         q = (joints.float() - self.q_mean) / self.q_std
-        obs = torch.cat((z, q), dim=1).expand(8, -1)
+        cmd = joints if last_cmd is None else last_cmd
+        c_in = (cmd.float() - self.a_mean) / self.a_std
+        obs = torch.cat((z, q, c_in), dim=1).expand(8, -1)
         x = noise[0]
         for i, (signal, scale, prev, direction, sigma) in enumerate(self.coefficients):
             eps = self.denoiser(obs, x, self.times[i])
@@ -396,7 +403,10 @@ class LivePolicy(nn.Module):
         device = patches.device
         z = self.spatial_head(patches.float())
         q = (joints.float() - self.q_mean) / self.q_std
-        obs = torch.cat((z, q), dim=1)
+        # Last command input: slot 0 of the chunk is the command sent on the snapshot tick, and it is
+        # always a human-driven slot (mask[:, 0] == 1), so it is safe to use at a handback.
+        c_in = (target_chunks[:, 0].float() - self.a_mean) / self.a_std
+        obs = torch.cat((z, q, c_in), dim=1)
 
         # Target = the curve fitted to the slots the human drove (was: the 30 raw slot values).
         coef, cmask = self.fit_curve(target_chunks.float(), mask.float())   # (b, 3, 6), (b, 3)
