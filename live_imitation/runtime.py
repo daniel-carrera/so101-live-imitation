@@ -189,9 +189,9 @@ class CooperativeMPSTrainer:
                     and not self.stats_locked
                     and self.buffer.success_episodes >= self.lock_after_episodes
                 ):
-                    q_all, a_all = self.buffer.get_all_states_and_actions()
+                    q_all, c_all, m_all = self.buffer.get_all_states_chunks_masks()
                     with self._gpu_lock:
-                        self.train_policy.lock_normalization(q_all, a_all, min_std=1e-2)
+                        self.train_policy.lock_normalization(q_all, c_all, m_all, min_std=1e-2)
                         self.infer_policy.load_state_dict(self.train_policy.state_dict(), strict=True)
                         _sync_device(self.device)
                     self.stats_locked = True
@@ -289,6 +289,8 @@ class CooperativeMPSTrainer:
                 "q_std": self.train_policy.q_std.detach().cpu().tolist(),
                 "a_mean": self.train_policy.a_mean.detach().cpu().tolist(),
                 "a_std": self.train_policy.a_std.detach().cpu().tolist(),
+                "c_mean": self.train_policy.c_mean.detach().cpu().tolist(),
+                "c_std": self.train_policy.c_std.detach().cpu().tolist(),
             }
         (out_dir / "stats.json").write_text(json.dumps(stats, indent=2) + "\n")
 

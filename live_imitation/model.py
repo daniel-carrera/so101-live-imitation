@@ -19,14 +19,41 @@ DINOV2_VITS14_URL = "https://dl.fbaipublicfiles.com/dinov2/dinov2_vits14/dinov2_
 DINOV2_VITS14_CACHE = Path.home() / ".cache/torch/hub/checkpoints/dinov2_vits14_pretrain.pth"
 
 
+# Curve-shaped output: per joint the network denoises 3 numbers (start, speed, bend), and
+#   slot k = start + speed * k + bend * k * k,   k = 0..4
+# so a plan can bend at most once per joint and cannot zigzag.
+CURVE_ORDER = 3                  # start, speed (deg/tick), bend (deg/tick^2)
+CURVE_DIM = CURVE_ORDER * 6      # 18 numbers per plan (was 30 = 5 slots x 6 joints)
+CURVE_CLAMP_SCALE = 2.0          # speed/bend are scaled by 2 x std (see lock_normalization)
+
+
+def _curve_matrices() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Fixed curve matrices (nothing here is learned).
+
+    basis (5, 3):     3 curve numbers -> 5 slots.
+    fits  (5, 3, 5):  fits[n-1] maps 5 slots -> best 3 curve numbers using ONLY the first n slots
+                      (mask rule A: a chunk cut short by a handback is fitted to the slots the human drove).
+    cmask (5, 3):     which curve numbers that fit can determine: n=1 -> start; n=2 -> start, speed; n>=3 -> all.
+    """
+    k = np.arange(5, dtype=np.float64)
+    basis = np.stack([np.ones(5), k, k * k], axis=1)
+    fits = np.zeros((5, CURVE_ORDER, 5), dtype=np.float64)
+    cmask = np.zeros((5, CURVE_ORDER), dtype=np.float64)
+    for n in range(1, 6):
+        d = min(n, CURVE_ORDER)
+        fits[n - 1, :d, :n] = np.linalg.pinv(basis[:n, :d])
+        cmask[n - 1, :d] = 1.0
+    return basis, fits, cmask
+
+
 class Denoiser(nn.Module):
     """Stanford Live Imitation 3x512 residual LayerNorm+SiLU DDPM noise-prediction MLP."""
 
-    def __init__(self):
+    def __init__(self, chunk_dim: int = CURVE_DIM):
         super().__init__()
         self.fourier = nn.Parameter(torch.randn(1, 64) * 0.2)
         self.condition = nn.Sequential(nn.Linear(128, 256), nn.SiLU(), nn.Linear(256, 256))
-        self.input_layer = nn.Linear(30 + 512 + 6 + 256, 512)
+        self.input_layer = nn.Linear(chunk_dim + 512 + 6 + 256, 512)
         self.blocks = nn.ModuleList(
             [
                 nn.Sequential(
@@ -38,7 +65,7 @@ class Denoiser(nn.Module):
                 for _ in range(3)
             ]
         )
-        self.output_layer = nn.Sequential(nn.SiLU(), nn.Linear(512, 30))
+        self.output_layer = nn.Sequential(nn.SiLU(), nn.Linear(512, chunk_dim))
 
     def forward(self, observation: torch.Tensor, noisy: torch.Tensor, level: torch.Tensor) -> torch.Tensor:
         phase = (2.0 * math.pi * level) @ self.fourier
@@ -269,16 +296,70 @@ class LivePolicy(nn.Module):
         self.register_buffer("q_std", torch.ones(6, dtype=torch.float32))
         self.register_buffer("a_mean", torch.zeros(6, dtype=torch.float32))
         self.register_buffer("a_std", torch.ones(6, dtype=torch.float32))
+        # Curve-number scaling, (3, 6) = (start, speed, bend) x joint. a_mean/a_std are kept for stats.json only.
+        self.register_buffer("c_mean", torch.zeros(CURVE_ORDER, 6, dtype=torch.float32))
+        self.register_buffer("c_std", torch.ones(CURVE_ORDER, 6, dtype=torch.float32))
 
-    def lock_normalization(self, states: np.ndarray, actions: np.ndarray, min_std: float = 1e-2) -> None:
-        """Freeze per-joint mean/std permanently after initial N=2 successful human episodes."""
+        basis, fits, cmask = _curve_matrices()
+        self.register_buffer("curve_basis", torch.tensor(basis, dtype=torch.float32))
+        self.register_buffer("curve_fits", torch.tensor(fits, dtype=torch.float32))
+        self.register_buffer("curve_cmask", torch.tensor(cmask, dtype=torch.float32))
+
+    def fit_curve(self, chunks: torch.Tensor, mask: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """Best-fit curve numbers for each chunk, using only its valid (human-driven) leading slots.
+
+        chunks (b, 5, 6) degrees, mask (b, 5) with 1s on a leading run of valid slots.
+        Returns coef (b, 3, 6) and cmask (b, 3): 1 where that curve number is determined by the valid slots.
+        """
+        n_valid = mask.sum(dim=1).round().long().clamp(1, 5)
+        coef = torch.bmm(self.curve_fits[n_valid - 1], chunks)
+        return coef, self.curve_cmask[n_valid - 1]
+
+    def decode_curve(self, coef: torch.Tensor) -> torch.Tensor:
+        """Curve numbers (n, 3, 6) -> slots (n, 5, 6) in degrees."""
+        return torch.einsum("kc,ncj->nkj", self.curve_basis, coef)
+
+    def lock_normalization(
+        self,
+        states: np.ndarray,
+        chunks: np.ndarray,
+        masks: np.ndarray | None = None,
+        min_std: float = 1e-2,
+    ) -> None:
+        """Freeze scaling values permanently after the initial N=2 successful human episodes.
+
+        states (N, 6); chunks (N, 5, 6) with masks (N, 5). A plain (N, 6) array of single commands is
+        also accepted (treated as a constant chunk), which leaves speed/bend at their floors.
+        """
         if bool(self.stats_locked.item()):
             raise RuntimeError("Normalization stats are already locked for this run")
         device = self.q_mean.device
+        chunks = np.asarray(chunks, dtype=np.float32)
+        if chunks.ndim == 2:
+            chunks = np.repeat(chunks[:, None, :], 5, axis=1)
+        if masks is None:
+            masks = np.ones(chunks.shape[:2], dtype=np.float32)
+        actions = chunks[:, 0, :]
         self.q_mean.copy_(torch.as_tensor(states.mean(axis=0), dtype=torch.float32, device=device))
         self.q_std.copy_(torch.as_tensor(np.clip(states.std(axis=0), min_std, None), dtype=torch.float32, device=device))
         self.a_mean.copy_(torch.as_tensor(actions.mean(axis=0), dtype=torch.float32, device=device))
         self.a_std.copy_(torch.as_tensor(np.clip(actions.std(axis=0), min_std, None), dtype=torch.float32, device=device))
+
+        # Curve-number stats, counting each number only where the valid slots determine it.
+        coef, cmask = self.fit_curve(
+            torch.as_tensor(chunks, dtype=torch.float32, device=device),
+            torch.as_tensor(np.asarray(masks, dtype=np.float32), device=device),
+        )
+        w = cmask.unsqueeze(-1)                                   # (N, 3, 1)
+        cnt = w.sum(dim=0).clamp(min=1.0)                          # (3, 1)
+        mean = (coef * w).sum(dim=0) / cnt                         # (3, 6)
+        std = (((coef - mean) ** 2 * w).sum(dim=0) / cnt).sqrt()   # (3, 6)
+        # Start is spread like a position. Speed and bend are mostly near zero with rare fast moves
+        # (measured up to ~13 std), so they are scaled by 2 x std to stay inside the sampler's +/-8 clamp.
+        floors = torch.tensor([[min_std], [0.1], [0.02]], dtype=torch.float32, device=device)
+        scale = torch.tensor([[1.0], [CURVE_CLAMP_SCALE], [CURVE_CLAMP_SCALE]], dtype=torch.float32, device=device)
+        self.c_mean.copy_(mean)
+        self.c_std.copy_(torch.maximum(std * scale, floors))
         self.stats_locked.fill_(True)
 
     @torch.inference_mode()
@@ -290,7 +371,7 @@ class LivePolicy(nn.Module):
     ) -> torch.Tensor:
         device = patches.device
         if noise is None:
-            noise = torch.randn(11, 8, 30, device=device, dtype=torch.float32)
+            noise = torch.randn(11, 8, CURVE_DIM, device=device, dtype=torch.float32)
         z = self.spatial_head(patches.float())
         q = (joints.float() - self.q_mean) / self.q_std
         obs = torch.cat((z, q), dim=1).expand(8, -1)
@@ -301,7 +382,8 @@ class LivePolicy(nn.Module):
             if sigma:
                 eps = (x - signal * clean) / scale
                 x = prev * clean + direction * eps + sigma * noise[i + 1]
-        return clean.view(8, 5, 6) * self.a_std + self.a_mean
+        coef = clean.view(8, CURVE_ORDER, 6) * self.c_std + self.c_mean
+        return self.decode_curve(coef)  # (8, 5, 6) slots in degrees, as before
 
     def ddpm_loss(
         self,
@@ -316,12 +398,16 @@ class LivePolicy(nn.Module):
         q = (joints.float() - self.q_mean) / self.q_std
         obs = torch.cat((z, q), dim=1)
 
-        a_norm = ((target_chunks.float() - self.a_mean) / self.a_std).reshape(b, 30)
+        # Target = the curve fitted to the slots the human drove (was: the 30 raw slot values).
+        coef, cmask = self.fit_curve(target_chunks.float(), mask.float())   # (b, 3, 6), (b, 3)
+        a_norm = ((coef - self.c_mean) / self.c_std).reshape(b, CURVE_DIM)
         levels = torch.randint(0, 10, (b,), device=device)
         eps = torch.randn_like(a_norm)
         noisy = self.sqrt_alpha[levels, None] * a_norm + self.sqrt_one_minus_alpha[levels, None] * eps
         pred_eps = self.denoiser(obs, noisy, levels[:, None].float())
 
-        m30 = mask.float().unsqueeze(-1).expand(b, 5, 6).reshape(b, 30)
-        sq_err = ((eps - pred_eps) ** 2) * m30
-        return sq_err.sum() / m30.sum().clamp(min=1.0)
+        # Handback mask on curve numbers: 1 valid slot trains start only, 2 train start + speed, 3+ train all.
+        m18 = cmask.unsqueeze(-1).expand(b, CURVE_ORDER, 6).reshape(b, CURVE_DIM)
+        sq_err = ((eps - pred_eps) ** 2) * m18
+        return sq_err.sum() / m18.sum().clamp(min=1.0)
+

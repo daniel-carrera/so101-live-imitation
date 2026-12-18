@@ -221,6 +221,15 @@ class CachedPatchBuffer:
             a = self.chunks[:n, 0, :].detach().cpu().numpy()
         return q, a
 
+    def get_all_states_chunks_masks(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Return all buffered states, full 5-slot chunks and handback masks for the scaling lock."""
+        with self._lock:
+            n = self.size
+            q = self.states[:n].detach().cpu().numpy()
+            c = self.chunks[:n].detach().float().cpu().numpy()
+            m = self.masks[:n].detach().float().cpu().numpy()
+        return q, c, m
+
     def sample(self, batch_size: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """Uniform sampling over D_H (exact Stanford Algorithm 1)."""
         with self._lock:

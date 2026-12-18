@@ -23,7 +23,7 @@ import numpy as np
 import torch
 
 from live_imitation.buffer import CachedPatchBuffer, EpisodeArchiver, EpisodeData, extract_human_chunks
-from live_imitation.model import FrozenDINOv2Small
+from live_imitation.model import CURVE_DIM, FrozenDINOv2Small, LivePolicy
 from live_imitation.runtime import CooperativeMPSTrainer
 
 
@@ -184,7 +184,55 @@ def test_cooperative_mps_trainer_and_archiver() -> None:
         assert not archiver.errors
 
 
+def test_curve_fit_decode_and_mask_rule() -> None:
+    """Curve output: exact fit/decode round trip, handback rule A, and no zigzag by construction."""
+    torch.manual_seed(0)
+    pol = LivePolicy()
+    k = torch.arange(5.0)
+
+    # 1. A chunk that IS a curve is recovered exactly: start 40, speed 1, bend 0.05 on joint 2.
+    chunks = torch.zeros(1, 5, 6)
+    chunks[0, :, 2] = 40.0 + 1.0 * k + 0.05 * k * k
+    coef, cmask = pol.fit_curve(chunks, torch.ones(1, 5))
+    assert torch.allclose(coef[0, :, 2], torch.tensor([40.0, 1.0, 0.05]), atol=1e-3)
+    assert cmask.tolist() == [[1.0, 1.0, 1.0]]
+    assert torch.allclose(pol.decode_curve(coef), chunks, atol=1e-3)
+
+    # 2. Handback rule A: only the driven slots are fitted; padding after the handback is ignored.
+    padded = chunks.clone()
+    padded[0, 2:, 2] = padded[0, 1, 2]          # handed back after slot 1 -> slots 2-4 are padding
+    coef2, cmask2 = pol.fit_curve(padded, torch.tensor([[1.0, 1.0, 0.0, 0.0, 0.0]]))
+    assert cmask2.tolist() == [[1.0, 1.0, 0.0]]  # start + speed only
+    assert torch.allclose(coef2[0, :, 2], torch.tensor([40.0, 1.05, 0.0]), atol=1e-3)
+    coef1, cmask1 = pol.fit_curve(padded, torch.tensor([[1.0, 0.0, 0.0, 0.0, 0.0]]))
+    assert cmask1.tolist() == [[1.0, 0.0, 0.0]]  # start only
+    assert torch.allclose(coef1[0, :, 2], torch.tensor([40.0, 0.0, 0.0]), atol=1e-3)
+
+    # 3. A full +/-0.3 zigzag cannot survive: fit + decode leaves at most one bend.
+    zig = torch.zeros(1, 5, 6)
+    zig[0, :, 0] = torch.tensor([0.3, -0.3, 0.3, -0.3, 0.3])
+    out = pol.decode_curve(pol.fit_curve(zig, torch.ones(1, 5))[0])[0, :, 0]
+    steps = out[1:] - out[:-1]
+    assert int(((steps[1:] * steps[:-1]) < 0).sum()) <= 1
+    assert float(out.abs().max()) < 0.3
+
+    # 4. Masked loss: with 2 valid slots, the bend outputs receive exactly zero gradient.
+    pol.lock_normalization(np.zeros((4, 6), np.float32), np.random.default_rng(0).normal(0, 5, (4, 5, 6)).astype(np.float32))
+    patches = torch.randn(3, 2, 384, 10, 10)
+    loss = pol.ddpm_loss(patches, torch.zeros(3, 6), torch.randn(3, 5, 6) * 5, torch.tensor([[1.0, 1.0, 0.0, 0.0, 0.0]] * 3))
+    loss.backward()
+    g = pol.denoiser.output_layer[1].weight.grad.reshape(3, 6, -1).abs().sum(dim=(1, 2))  # per curve number
+    assert g[0] > 0 and g[1] > 0 and g[2] == 0, g
+
+    # 5. Sampling: (8, 5, 6) plans whose every joint is an exact curve (constant second difference).
+    plans = pol.predict_chunks(patches[:1], torch.zeros(1, 6))
+    assert plans.shape == (8, 5, 6) and CURVE_DIM == 18
+    d2 = plans[:, 2:] - 2 * plans[:, 1:-1] + plans[:, :-2]
+    assert torch.allclose(d2, d2[:, :1].expand_as(d2), atol=1e-3)
+
+
 if __name__ == "__main__":
     test_handback_masking_exact()
+    test_curve_fit_decode_and_mask_rule()
     test_cooperative_mps_trainer_and_archiver()
     print("ALL GATE 3 BUFFER, DDPM & COOPERATIVE MPS TESTS PASSED!")
