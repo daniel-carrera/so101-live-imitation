@@ -189,6 +189,7 @@ class ChunkExecutor:
         self._idx = 0
         self.last_cmd: np.ndarray | None = None
         self.last_vel = np.zeros(NUM_JOINTS, dtype=np.float32)
+        self.last_choice = -1  # index of the candidate picked by the latest select_and_load (logging only)
 
     def reset(self, anchor_q: np.ndarray) -> None:
         self._chunk = None
@@ -249,6 +250,7 @@ class ChunkExecutor:
             best = int(np.argmin(scores))
 
         self._chunk = clamped[best].copy()
+        self.last_choice = best
         self._idx = 0
         return self._chunk
 

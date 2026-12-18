@@ -33,6 +33,10 @@ class EpisodeData:
     timestamps: np.ndarray  # float64 (T,)
     loads_pct: np.ndarray | None = None    # float32 (T, 6) signed STS3215 Present_Load (%)
     currents_ma: np.ndarray | None = None  # float32 (T, 6) STS3215 Present_Current (mA)
+    # Raw network output at each policy query (P = number of queries in the episode), archive only:
+    plan_ticks: np.ndarray | None = None   # int32 (P,) row index of the tick the plan was made on
+    plan_chunks: np.ndarray | None = None  # float32 (P, 8, 5, 6) all candidates, slots 0-4, before any executor processing
+    plan_choice: np.ndarray | None = None  # int8 (P,) which of the 8 candidates the executor picked
 
 
 # =============================================================================
@@ -275,6 +279,10 @@ class EpisodeArchiver:
                     payload["loads_pct"] = item.loads_pct
                 if item.currents_ma is not None:
                     payload["currents_ma"] = item.currents_ma
+                if item.plan_ticks is not None:
+                    payload["plan_ticks"] = item.plan_ticks
+                    payload["plan_chunks"] = item.plan_chunks
+                    payload["plan_choice"] = item.plan_choice
                 np.savez_compressed(out, **payload)
                 self.saved_count += 1
             except Exception as exc:

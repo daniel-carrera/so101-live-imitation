@@ -451,6 +451,7 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
     ep_ts: list[float] = []
     ep_loads: list[np.ndarray] = []
     ep_currents: list[np.ndarray] = []
+    ep_plans: list[tuple[int, np.ndarray, int]] = []  # (tick row, raw (8,5,6) candidates, chosen index)
 
     # Telemetry
     episodes_meta: list[dict] = []
@@ -488,7 +489,7 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
         log_event(msg)
 
     def commit_episode(outcome_y: int) -> None:
-        nonlocal in_episode, ep_imgs, ep_q, ep_a, ep_h, ep_ts, ep_loads, ep_currents
+        nonlocal in_episode, ep_imgs, ep_q, ep_a, ep_h, ep_ts, ep_loads, ep_currents, ep_plans
         trainer.resume()
         rig.disable_leader_torque()
         sm.exit_to_auto()
@@ -512,6 +513,13 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
                 timestamps=np.asarray(ep_ts, dtype=np.float64),
                 loads_pct=load_arr,
                 currents_ma=curr_arr,
+                plan_ticks=np.asarray([p[0] for p in ep_plans], dtype=np.int32),
+                plan_chunks=(
+                    np.stack([p[1] for p in ep_plans], axis=0).astype(np.float32)
+                    if ep_plans
+                    else np.zeros((0, 8, 5, 6), dtype=np.float32)
+                ),
+                plan_choice=np.asarray([p[2] for p in ep_plans], dtype=np.int8),
             )
             archiver.submit(ep)
             if outcome_y == 1:
@@ -541,7 +549,7 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
         else:
             log_event(f"Ep {episode_id} empty — press 'n' to start")
 
-        ep_imgs, ep_q, ep_a, ep_h, ep_ts, ep_loads, ep_currents = [], [], [], [], [], [], []
+        ep_imgs, ep_q, ep_a, ep_h, ep_ts, ep_loads, ep_currents, ep_plans = [], [], [], [], [], [], [], []
 
     try:
         with RawKeyboard() as kb:
@@ -597,7 +605,7 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
                             mic.disarm()
                             episode_id += 1
                             in_episode = True
-                            ep_imgs, ep_q, ep_a, ep_h, ep_ts, ep_loads, ep_currents = [], [], [], [], [], [], []
+                            ep_imgs, ep_q, ep_a, ep_h, ep_ts, ep_loads, ep_currents, ep_plans = [], [], [], [], [], [], [], []
                             sm.exit_to_auto()
                             executor.clear_chunk()
                             log_event(
@@ -693,6 +701,8 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
                                 infer_latencies_ms.append(inf_ms)
                                 policy_lags_ms.append(lag_ms)
                                 executor.select_and_load(chunks_856, anchor=cmd_q)
+                                # Log the raw plan: this tick's row index is len(ep_q) (appended below).
+                                ep_plans.append((len(ep_q), chunks_856, executor.last_choice))
                         else:
                             # Holding still safely while waiting for initial N=2 demos
                             hold_q = executor.last_cmd if executor.last_cmd is not None else follower_q
