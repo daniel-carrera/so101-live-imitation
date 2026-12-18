@@ -1,0 +1,47 @@
+{
+  "pretrained_dinov2": true,
+  "queries": 100,
+  "front_camera": "[0] HD Pro Webcam C920",
+  "wrist_camera": "[1] USB2.0_CAM1",
+  "inference_ms": {
+    "min": 10.31,
+    "median": 39.94,
+    "p95": 50.72,
+    "p99": 54.88,
+    "max": 57.49
+  },
+  "misses_ge_50ms": 9,
+  "camera_max_age_ms": {
+    "min": 6.39,
+    "median": 25.01,
+    "p95": 46.4,
+    "p99": 57.35,
+    "max": 66.92
+  },
+  "camera_skew_ms": {
+    "min": 0.24,
+    "median": 2.52,
+    "p95": 31.35,
+    "p99": 35.49,
+    "max": 35.59
+  },
+  "age_plus_inference_ms": {
+    "min": 22.09,
+    "median": 62.44,
+    "p95": 89.28,
+    "p99": 94.46,
+    "max": 96.38
+  },
+  "torn_frames": {
+    "front": 0,
+    "wrist": 0
+  },
+  "frozen_events": {
+    "front": 0,
+    "wrist": 0
+  },
+  "read_failures": {
+    "front": 0,
+    "wrist": 0
+  }
+}

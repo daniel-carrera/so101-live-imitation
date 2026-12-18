@@ -1,0 +1,117 @@
+{
+  "dataset": "tolrad-spread-v1",
+  "samples": 2500,
+  "episodes": 25,
+  "baseline": false,
+  "seed": 101,
+  "warmup": 50,
+  "torch": "2.11.0",
+  "macos": "26.7.3",
+  "chip": "Apple M4 Max",
+  "parameters": 32316766,
+  "dtype": "float32",
+  "device": "mps",
+  "cpu_mps_max_diff": 0.000568389892578125,
+  "burst": {
+    "count": 2000,
+    "elapsed_s": 30.415,
+    "total_ms": {
+      "min": 12.722,
+      "median": 14.842,
+      "p95": 17.251,
+      "p99": 24.352,
+      "max": 29.436
+    },
+    "prep_ms": {
+      "min": 1.734,
+      "median": 2.265,
+      "p95": 2.85,
+      "p99": 3.208,
+      "max": 11.213
+    },
+    "inference_ms": {
+      "min": 10.657,
+      "median": 12.428,
+      "p95": 14.567,
+      "p99": 20.089,
+      "max": 26.436
+    },
+    "filter_ms": {
+      "min": 0.094,
+      "median": 0.146,
+      "p95": 0.194,
+      "p99": 0.372,
+      "max": 1.689
+    },
+    "misses_50ms": 0,
+    "scheduled_ms": {
+      "min": 12.722,
+      "median": 14.842,
+      "p95": 17.251,
+      "p99": 24.352,
+      "max": 29.436
+    },
+    "scheduled_misses_50ms": 0,
+    "gpu_system_percent": {
+      "min": 60.0,
+      "median": 65.0,
+      "p95": 67.6,
+      "p99": 68.0,
+      "max": 68.0
+    },
+    "gpu_samples": 29,
+    "mps_allocated_MiB": 135.1,
+    "mps_driver_MiB": 206.9
+  },
+  "paced": {
+    "count": 500,
+    "elapsed_s": 99.827,
+    "total_ms": {
+      "min": 14.838,
+      "median": 27.244,
+      "p95": 32.267,
+      "p99": 44.583,
+      "max": 50.193
+    },
+    "prep_ms": {
+      "min": 2.51,
+      "median": 7.832,
+      "p95": 9.372,
+      "p99": 10.391,
+      "max": 23.514
+    },
+    "inference_ms": {
+      "min": 11.75,
+      "median": 19.799,
+      "p95": 23.797,
+      "p99": 29.355,
+      "max": 42.968
+    },
+    "filter_ms": {
+      "min": 0.141,
+      "median": 0.228,
+      "p95": 0.39,
+      "p99": 0.514,
+      "max": 0.93
+    },
+    "misses_50ms": 1,
+    "scheduled_ms": {
+      "min": 14.843,
+      "median": 28.414,
+      "p95": 34.04,
+      "p99": 47.817,
+      "max": 51.462
+    },
+    "scheduled_misses_50ms": 1,
+    "gpu_system_percent": {
+      "min": 29.0,
+      "median": 47.0,
+      "p95": 55.0,
+      "p99": 59.12,
+      "max": 61.0
+    },
+    "gpu_samples": 95,
+    "mps_allocated_MiB": 135.1,
+    "mps_driver_MiB": 206.9
+  }
+}

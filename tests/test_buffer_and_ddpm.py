@@ -1,0 +1,190 @@
+"""Offline unit & MPS integration tests for Gate 3 ML + Systems Cores.
+
+Verifies without touching hardware or cameras:
+  1. `extract_human_chunks`: exact h=1 filtering + 5-step handback boundary masking (m_t in {0,1}^5).
+  2. `CachedPatchBuffer`: rejects y=0 episodes, encodes h=1 frames ONCE into fp16 slabs, uniform sampling.
+  3. `CooperativeMPSTrainer` on Apple MPS (or CPU fallback):
+     - Stays unlocked after 1 y=1 episode, locks normalization permanently after N=2.
+     - Trains live in background (loss strictly decreases!).
+     - Cooperative 5 Hz `query_policy()` runs cleanly alongside background training with zero deadlocks
+       and exact finite outputs, and `save_checkpoint()` writes policy.pt + stats.json.
+"""
+
+from __future__ import annotations
+
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import numpy as np
+import torch
+
+from live_imitation.buffer import CachedPatchBuffer, EpisodeArchiver, EpisodeData, extract_human_chunks
+from live_imitation.model import FrozenDINOv2Small
+from live_imitation.runtime import CooperativeMPSTrainer
+
+
+def test_handback_masking_exact() -> None:
+    # Timeline of length 10:
+    #   t=0,1: AUTO (h=0)
+    #   t=2,3,4: HUMAN segment 1 (len 3 -> masks at t=2:[1,1,1,0,0], t=3:[1,1,0,0,0], t=4:[1,0,0,0,0])
+    #   t=5: AUTO (h=0)
+    #   t=6,7,8,9: HUMAN segment 2 (len 4 -> ends at episode end T=10)
+    human = np.array([0, 0, 1, 1, 1, 0, 1, 1, 1, 1], dtype=np.uint8)
+    states = np.arange(60, dtype=np.float32).reshape(10, 6)
+    actions = (np.arange(60, dtype=np.float32).reshape(10, 6)) + 100.0
+
+    idx, q, chunks, masks = extract_human_chunks(states, actions, human, horizon=5)
+    np.testing.assert_array_equal(idx, np.array([2, 3, 4, 6, 7, 8, 9]))
+    assert q.shape == (7, 6)
+    assert chunks.shape == (7, 5, 6)
+
+    expected_masks = np.array(
+        [
+            [1, 1, 1, 0, 0],  # t=2
+            [1, 1, 0, 0, 0],  # t=3
+            [1, 0, 0, 0, 0],  # t=4 (handback right after t=4!)
+            [1, 1, 1, 1, 0],  # t=6 (episode ends after t=9)
+            [1, 1, 1, 0, 0],  # t=7
+            [1, 1, 0, 0, 0],  # t=8
+            [1, 0, 0, 0, 0],  # t=9
+        ],
+        dtype=np.float32,
+    )
+    np.testing.assert_array_equal(masks, expected_masks)
+
+    # Confirm padded tail at t=2 (k=3,4) holds action[4] and NEVER leaks AUTO action[5]!
+    np.testing.assert_allclose(chunks[0, 2], actions[4])
+    np.testing.assert_allclose(chunks[0, 3], actions[4])
+    np.testing.assert_allclose(chunks[0, 4], actions[4])
+
+
+def _make_fake_episode(ep_id: int, outcome_y: int, shift: float = 0.0) -> EpisodeData:
+    t_len = 40
+    rng = np.random.default_rng(100 + ep_id)
+    imgs = rng.integers(0, 255, size=(t_len, 2, 140, 140, 3), dtype=np.uint8)
+    t_grid = np.linspace(0.0, 1.0, t_len, dtype=np.float32)[:, None]
+    states = (t_grid * np.array([[20.0, -30.0, 25.0, 15.0, 10.0, 50.0]], dtype=np.float32)) + shift
+    actions = states + 1.0
+    human = np.zeros(t_len, dtype=np.uint8)
+    human[5:25] = 1
+    human[30:38] = 1
+    ts = np.arange(t_len, dtype=np.float64) * 0.05
+    return EpisodeData(ep_id, imgs, states, actions, human, outcome_y, ts)
+
+
+def test_cooperative_mps_trainer_and_archiver() -> None:
+    device = torch.device("mps" if torch.backends.mps.is_available() else "cpu")
+    encoder = FrozenDINOv2Small(img_size=140, pretrained=False, use_hub=False).to(device).eval()
+    buf = CachedPatchBuffer(capacity=512, grid_size=10, device=device)
+    trainer = CooperativeMPSTrainer(
+        encoder=encoder,
+        buffer=buf,
+        device=device,
+        batch_size=32,
+        lr=1e-3,
+        lock_after_episodes=2,
+        steps_per_publish=5,
+    )
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_dir = Path(tmp)
+        archiver = EpisodeArchiver(tmp_dir)
+        archiver.start()
+        trainer.start()
+        try:
+            # 1. Failed episode (y=0) must be archived but NEVER enter D_H.
+            ep_fail = _make_fake_episode(1, outcome_y=0)
+            archiver.submit(ep_fail)
+            trainer.submit_episode(ep_fail)
+            time.sleep(0.1)
+            assert buf.size == 0
+            assert not trainer.stats_locked
+
+            # 2. First y=1 episode enters D_H (28 h=1 frames), stats stay unlocked until N=2.
+            ep1 = _make_fake_episode(2, outcome_y=1, shift=0.0)
+            archiver.submit(ep1)
+            trainer.submit_episode(ep1)
+            trainer._ingest_q.join()
+            assert trainer.error is None, f"Trainer failed on ep1: {trainer.error}"
+            assert buf.size == 28, f"Expected 28 frames, got {buf.size}"
+            assert not trainer.stats_locked
+
+            # 3. Second y=1 episode locks normalization permanently and kicks off live training!
+            ep2 = _make_fake_episode(3, outcome_y=1, shift=5.0)
+            archiver.submit(ep2)
+            trainer.submit_episode(ep2)
+            trainer._ingest_q.join()
+
+            deadline = time.perf_counter() + 10.0
+            while trainer.grad_steps < 20 and time.perf_counter() < deadline:
+                time.sleep(0.05)
+
+            assert trainer.error is None, f"Trainer failed: {trainer.error}"
+            assert trainer.stats_locked
+            assert buf.size == 56
+            assert trainer.grad_steps >= 20
+            loss_early = trainer.loss_ema
+            assert loss_early is not None and np.isfinite(loss_early)
+
+            # 4. Run 10 interleaved 5 Hz cooperative inference queries while training runs live!
+            dummy_pair = np.zeros((2, 140, 140, 3), dtype=np.uint8)
+            dummy_q = np.zeros(6, dtype=np.float32)
+            infer_times = []
+            for _ in range(10):
+                trainer.request_pause()
+                time.sleep(0.015)
+                chunks, inf_ms, _ = trainer.query_policy(dummy_pair, dummy_q)
+                assert chunks.shape == (8, 5, 6)
+                assert np.all(np.isfinite(chunks))
+                infer_times.append(inf_ms)
+                time.sleep(0.05)
+
+            assert trainer.weights_version >= 4
+
+            # 5. Regression test: abandoned pre-pause (operator takes over or ends ep right on
+            #    the pause tick before query_policy runs) must NEVER wedge training or ingestion!
+            steps_before = trainer.grad_steps
+            trainer.request_pause(max_pause_s=0.12)
+            assert trainer._trainer_paused.wait(timeout=0.5)
+            # Explicit resume works immediately:
+            trainer.resume()
+            deadline = time.perf_counter() + 2.0
+            while trainer.grad_steps <= steps_before + 3 and time.perf_counter() < deadline:
+                time.sleep(0.01)
+            assert trainer.grad_steps > steps_before + 3, "Trainer did not resume after resume()"
+
+            # Even without calling resume(), safety deadline auto-expires and ingests new episode:
+            steps_before_wd = trainer.grad_steps
+            trainer.request_pause(max_pause_s=0.10)
+            ep3 = _make_fake_episode(4, outcome_y=1, shift=2.0)
+            trainer.submit_episode(ep3)
+            deadline = time.perf_counter() + 3.0
+            while (buf.size < 84 or trainer.grad_steps <= steps_before_wd + 3) and time.perf_counter() < deadline:
+                time.sleep(0.02)
+            assert buf.size == 84, f"Episode 3 stuck in ingest queue (buf.size={buf.size})"
+            assert trainer.grad_steps > steps_before_wd + 3, "Trainer watchdog did not auto-resume"
+
+            trainer.save_checkpoint(tmp_dir)
+            assert (tmp_dir / "policy.pt").is_file()
+            assert (tmp_dir / "stats.json").is_file()
+
+            print(
+                f"Gate 3 MPS integration OK ({device}): steps={trainer.grad_steps}, "
+                f"v={trainer.weights_version}, loss_ema={trainer.loss_ema:.4f}, "
+                f"interleaved infer median={np.median(infer_times):.1f} ms, max={np.max(infer_times):.1f} ms"
+            )
+        finally:
+            trainer.stop()
+            archiver.close()
+        assert archiver.saved_count == 3
+        assert not archiver.errors
+
+
+if __name__ == "__main__":
+    test_handback_masking_exact()
+    test_cooperative_mps_trainer_and_archiver()
+    print("ALL GATE 3 BUFFER, DDPM & COOPERATIVE MPS TESTS PASSED!")

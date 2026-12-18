@@ -1,0 +1,26 @@
+{
+  "outcome_y": 0,
+  "total_steps": 2987,
+  "human_h1_steps": 973,
+  "auto_or_sync_steps": 2014,
+  "space_presses": 5,
+  "voice_triggers": 9,
+  "mic_calibration": {
+    "device": "[3] MacBook Pro Microphone",
+    "noise_p95": 0.0013,
+    "noise_max": 0.0016,
+    "voice_sustain_rms": 0.0456,
+    "threshold": 0.0181
+  },
+  "sync_final_err_deg_max": 6.769,
+  "takeover_snap_deg_max": 6.769,
+  "handback_snap_deg_max": 0.0,
+  "max_step_cmd_deg": 15.0,
+  "loop_work_ms": {
+    "median": 2.6,
+    "p95": 3.03,
+    "max": 44.6,
+    "misses_ge_50ms": 0
+  },
+  "arm_shutdown_state": "seeded-holding"
+}

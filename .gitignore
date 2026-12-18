@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.pyc
+
+# macOS
+.DS_Store
+
+# Recorded sessions: episodes, checkpoints and summaries (about 3.3 GB, kept on disk only)
+results/sessions/
+
+# Model weights saved anywhere else
+*.pt
+*.pth
+
+# FreeCAD backups
+*.FCBak
+
+# Local Claude settings
+.claude/settings.local.json
+
+# CAD files for the fixture (kept on disk only)
+cad/

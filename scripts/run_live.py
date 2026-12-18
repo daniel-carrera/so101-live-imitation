@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+"""Gate 3 Live Imitation Entrypoint — 100% Local on SO-101 + Apple M4 Max.
+
+Examples:
+    python scripts/run_live.py --batch-size 256
+    python scripts/run_live.py --batch-size 512   # compare throughput & 50 ms timing live!
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from live_imitation.runtime import LiveSessionConfig, run_live_session
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description="Run local SO-101 Live Imitation on Apple M4 Max")
+    p.add_argument("--batch-size", type=int, default=256, help="Training batch size (default 256; try 512 to compare)")
+    p.add_argument("--lr", type=float, default=3e-4, help="Adam learning rate (Stanford default 3e-4)")
+    p.add_argument("--lock-after", type=int, default=2, help="Successful y=1 episodes before locking mean/std (default 2)")
+    p.add_argument("--hz", type=float, default=20.0, help="Control loop frequency (default 20 Hz)")
+    p.add_argument("--max-step", type=float, default=15.0, help="Hard per-step follower clamp in deg (default 15.0)")
+    p.add_argument("--follower-accel", type=int, default=40, help="STS3215 follower Acceleration register 0-254 (default 40; stock=254)")
+    p.add_argument("--sync-speed", type=float, default=65.0, help="Leader active sync speed deg/s (default 65)")
+    p.add_argument("--cam-warmup", type=float, default=2.0, help="Camera autofocus warmup seconds (default 2.0)")
+    p.add_argument("--mic-thresh", type=float, default=None, help="Manual mic RMS threshold (omit to calibrate)")
+    p.add_argument("--mic-device", default=None, help="Audio input device name/index (default MacBook Pro Mic)")
+    p.add_argument("--no-mic", action="store_true", help="Disable voice trigger (Spacebar only)")
+    p.add_argument("--no-view", action="store_true", help="Disable side-by-side 140x140 network viewer window")
+    p.add_argument("--release-on-exit", action="store_true", help="Disable follower torque on exit (SUPPORT ARM!)")
+    p.add_argument("--front-cam", type=int, default=None, help="Override front camera index")
+    p.add_argument("--wrist-cam", type=int, default=None, help="Override wrist camera index")
+    args = p.parse_args()
+
+    mic_dev = int(args.mic_device) if (args.mic_device and args.mic_device.isdigit()) else args.mic_device
+    cfg = LiveSessionConfig(
+        hz=args.hz,
+        batch_size=args.batch_size,
+        lr=args.lr,
+        lock_after_episodes=args.lock_after,
+        max_step_deg=args.max_step,
+        follower_accel=args.follower_accel,
+        sync_speed_dps=args.sync_speed,
+        cam_warmup_s=args.cam_warmup,
+        mic_thresh=args.mic_thresh,
+        mic_device=mic_dev,
+        no_mic=args.no_mic,
+        show_view=not args.no_view,
+        release_on_exit=args.release_on_exit,
+        front_cam_idx=args.front_cam,
+        wrist_cam_idx=args.wrist_cam,
+    )
+    run_live_session(cfg)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,19 @@
+{
+  "outcome_y": 0,
+  "total_steps": 2689,
+  "human_h1_steps": 1278,
+  "auto_h0_steps": 1411,
+  "space_toggles": 16,
+  "mic_disengages": 1,
+  "mic_peak_rms_seen": 0.2213,
+  "takeover_snap_deg_max": 3.8455,
+  "handback_snap_deg_max": 0.3934,
+  "max_step_cmd_deg": 15.0,
+  "loop_work_ms": {
+    "median": 2.56,
+    "p95": 3.62,
+    "max": 7.43,
+    "misses_ge_50ms": 0
+  },
+  "arm_shutdown_state": "seeded-holding"
+}
