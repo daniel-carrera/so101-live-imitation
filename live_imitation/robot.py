@@ -394,7 +394,6 @@ class SO101Rig:
             raise RuntimeError("Failed to verify follower Goal_Position seed — refusing to enable torque!")
 
         # STS3215 SRAM register (addr 41): 1 kHz internal trapezoidal motion profiler.
-        # Lowering from stock 254 -> 40 softens sub-degree micro-wiggles mechanically.
         for j in JOINT_NAMES:
             self.follower_bus.write("Acceleration", j, self.cfg.follower_accel)
 
