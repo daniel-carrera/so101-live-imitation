@@ -313,7 +313,7 @@ class LiveSessionConfig:
     lock_after_episodes: int = 2
     buffer_capacity: int = 16000
     max_step_deg: float = 15.0
-    follower_accel: int = 40
+    follower_accel: int = 254
     sync_speed_dps: float = 65.0
     cam_warmup_s: float = 2.0
     mic_thresh: float | None = None

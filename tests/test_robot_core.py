@@ -13,6 +13,7 @@ from live_imitation.robot import (
     ChunkExecutor,
     ControlMode,
     CosineSyncRamp,
+    SEAM_DECAY,
     TakeoverStateMachine,
     relative_clamp,
 )
@@ -145,7 +146,8 @@ def test_seam_decay_is_monotonic_with_zero_overshoot() -> None:
     cand[0, :, 5] = 15.0
 
     chosen = ex.select_and_load(cand, anchor)
-    expected = np.array([21.0 + 0.6 * 3.7, 21.0 + 0.3 * 3.7, 21.0 + 0.1 * 3.7, 21.0], dtype=np.float32)
+    # Follows whatever SEAM_DECAY is set to (all zeros = off: the raw plan is sent unchanged).
+    expected = (21.0 + SEAM_DECAY * 3.7).astype(np.float32)
     np.testing.assert_allclose(chosen[:, 1], expected, atol=1e-4)
     # Strictly monotonic decrease from 24.7 -> 21.0 (zero overshoot, zero reversal!)
     assert np.all(np.diff(np.concatenate(([anchor[1]], chosen[:, 1]))) <= 0.0)

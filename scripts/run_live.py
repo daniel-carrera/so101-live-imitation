@@ -24,7 +24,7 @@ def main() -> None:
     p.add_argument("--lock-after", type=int, default=2, help="Successful y=1 episodes before locking mean/std (default 2)")
     p.add_argument("--hz", type=float, default=20.0, help="Control loop frequency (default 20 Hz)")
     p.add_argument("--max-step", type=float, default=15.0, help="Hard per-step follower clamp in deg (default 15.0)")
-    p.add_argument("--follower-accel", type=int, default=40, help="STS3215 follower Acceleration register 0-254 (default 40; stock=254)")
+    p.add_argument("--follower-accel", type=int, default=254, help="STS3215 follower Acceleration register 0-254 (default 254 = stock; 40 was used in session 225010)")
     p.add_argument("--sync-speed", type=float, default=65.0, help="Leader active sync speed deg/s (default 65)")
     p.add_argument("--cam-warmup", type=float, default=2.0, help="Camera autofocus warmup seconds (default 2.0)")
     p.add_argument("--mic-thresh", type=float, default=None, help="Manual mic RMS threshold (omit to calibrate)")
