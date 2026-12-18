@@ -146,8 +146,7 @@ class CooperativeMPSTrainer:
     def query_policy(
         self,
         pair_u8: np.ndarray,   # uint8 (2, 140, 140, 3)
-        joints_f32: np.ndarray,  # float32 (6,) measured follower joints
-        last_cmd_f32: np.ndarray,  # float32 (6,) command sent to the follower on this tick
+        joints_f32: np.ndarray,  # float32 (6,)
     ) -> tuple[np.ndarray, float, float]:
         """Run 5 Hz inference safely on Metal, returning (chunks_8x5x6, infer_ms, policy_lag_ms)."""
         self.request_pause(max_pause_s=1.0)
@@ -158,8 +157,7 @@ class CooperativeMPSTrainer:
                 views = torch.from_numpy(pair_u8).to(self.device)  # (2, 140, 140, 3)
                 patches = self.encoder.encode_views(views).unsqueeze(0)  # (1, 2, 384, 10, 10)
                 q_t = torch.from_numpy(joints_f32).to(self.device).unsqueeze(0)  # (1, 6)
-                c_t = torch.from_numpy(np.asarray(last_cmd_f32, dtype=np.float32)).to(self.device).unsqueeze(0)
-                chunks = self.infer_policy.predict_chunks(patches, q_t, last_cmd=c_t)  # (8, 5, 6)
+                chunks = self.infer_policy.predict_chunks(patches, q_t)  # (8, 5, 6)
                 _sync_device(self.device)
                 chunks_np = chunks.cpu().numpy()
                 lag_ms = (time.perf_counter() - self.last_publish_ts) * 1000.0 if self.last_publish_ts > 0 else 0.0
@@ -394,7 +392,7 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
 
     # Warm up Metal shaders with 1 dummy inference pass before enabling robot torque.
     dummy_pair, _ = cams.get_pair()
-    trainer.query_policy(dummy_pair, np.zeros(6, dtype=np.float32), np.zeros(6, dtype=np.float32))
+    trainer.query_policy(dummy_pair, np.zeros(6, dtype=np.float32))
     print("Metal shaders warmed up.")
 
     # 3. Connect SO-101 leader & follower + calibrate MacBook mic.
@@ -701,7 +699,7 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
                             if executor.steps_remaining() == 1:
                                 trainer.request_pause()
                             elif executor.steps_remaining() == 0:
-                                chunks_856, inf_ms, lag_ms = trainer.query_policy(pair_u8, follower_q, cmd_q)
+                                chunks_856, inf_ms, lag_ms = trainer.query_policy(pair_u8, follower_q)
                                 infer_latencies_ms.append(inf_ms)
                                 policy_lags_ms.append(lag_ms)
                                 executor.select_and_load(chunks_856, anchor=cmd_q)

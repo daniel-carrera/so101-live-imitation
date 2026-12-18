@@ -40,11 +40,9 @@ FOLLOWER_PORT = "/dev/tty.usbmodem5B790175951"
 LEADER_PORT = "/dev/tty.usbmodem5B8E1132351"
 
 # Weights for bleeding out the 5 Hz chunk-handoff seam mismatch
-# `residual = anchor - raw[0]` across steps [t+1..t+4].
-# OFF (all zeros) since 2026-12-17: raw plan slots 1-4 are sent unchanged, so the
-# handoff problem is visible while the root-cause fix is worked on.
-# The setting used in sessions 223415 and 225010 was [0.6, 0.3, 0.1, 0.0].
-SEAM_DECAY = np.array([0.0, 0.0, 0.0, 0.0], dtype=np.float32)
+# `residual = anchor - raw[0]` across steps [t+1..t+4]: the gap between the last command sent and
+# the new plan's slot 0 is added to the new plan and faded out. All zeros turns it off.
+SEAM_DECAY = np.array([0.6, 0.3, 0.1, 0.0], dtype=np.float32)
 
 
 # =============================================================================

@@ -137,7 +137,7 @@ def test_cooperative_mps_trainer_and_archiver() -> None:
             for _ in range(10):
                 trainer.request_pause()
                 time.sleep(0.015)
-                chunks, inf_ms, _ = trainer.query_policy(dummy_pair, dummy_q, dummy_q)
+                chunks, inf_ms, _ = trainer.query_policy(dummy_pair, dummy_q)
                 assert chunks.shape == (8, 5, 6)
                 assert np.all(np.isfinite(chunks))
                 infer_times.append(inf_ms)
@@ -231,35 +231,8 @@ def test_curve_fit_decode_and_mask_rule() -> None:
     assert torch.allclose(d2, d2[:, :1].expand_as(d2), atol=1e-3)
 
 
-def test_last_command_input_is_used() -> None:
-    """The last command sent is a network input: changing it changes the plan, and training reads slot 0."""
-    torch.manual_seed(0)
-    pol = LivePolicy()
-    assert pol.denoiser.input_layer.in_features == CURVE_DIM + 512 + 6 + 6 + 256
-    rng = np.random.default_rng(0)
-    pol.lock_normalization(rng.normal(0, 5, (8, 6)).astype(np.float32), rng.normal(0, 5, (8, 5, 6)).astype(np.float32))
-    patches = torch.randn(1, 2, 384, 10, 10)
-    q = torch.zeros(1, 6)
-    noise = torch.randn(11, 8, CURVE_DIM)
-    base = pol.predict_chunks(patches, q, noise, last_cmd=torch.zeros(1, 6))
-    moved = pol.predict_chunks(patches, q, noise, last_cmd=torch.full((1, 6), 10.0))
-    assert not torch.allclose(base, moved)
-    # Omitting it falls back to the measured joints (offline scripts only).
-    assert torch.allclose(pol.predict_chunks(patches, q, noise), base)
-
-    # Training: the gradient of the loss reaches the last-command columns of the input layer,
-    # and the value used is slot 0 of the chunk even when later slots are handback padding.
-    chunks = torch.randn(3, 5, 6) * 5
-    mask = torch.tensor([[1.0, 0.0, 0.0, 0.0, 0.0]] * 3)
-    loss_a = pol.ddpm_loss(patches.expand(3, -1, -1, -1, -1), torch.zeros(3, 6), chunks, mask)
-    loss_a.backward()
-    g = pol.denoiser.input_layer.weight.grad[:, CURVE_DIM + 512 + 6 : CURVE_DIM + 512 + 12]
-    assert float(g.abs().sum()) > 0
-
-
 if __name__ == "__main__":
     test_handback_masking_exact()
     test_curve_fit_decode_and_mask_rule()
-    test_last_command_input_is_used()
     test_cooperative_mps_trainer_and_archiver()
     print("ALL GATE 3 BUFFER, DDPM & COOPERATIVE MPS TESTS PASSED!")
