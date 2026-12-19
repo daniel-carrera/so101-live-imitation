@@ -24,7 +24,7 @@ import torch
 
 from live_imitation.buffer import CachedPatchBuffer, EpisodeArchiver, EpisodeData, extract_human_chunks
 from live_imitation.model import CURVE_DIM, FrozenDINOv2Small, LivePolicy
-from live_imitation.runtime import CooperativeMPSTrainer
+from live_imitation.trainer import CooperativeMPSTrainer
 
 
 def test_handback_masking_exact() -> None:
