@@ -1,0 +1,229 @@
+#!/usr/bin/env python3
+"""Report on a live session and the evaluations made of it: the same numbers and graphs every time.
+
+    python scripts/report.py results/sessions/<live session>
+
+Writes <session>/report.png and <session>/report.json, and prints the headline numbers. Evaluations of the
+session's final network and of its snapshots are found by their manifests. Given an evaluation session
+instead, it reports that evaluation alone. Reads files only: safe to run while a session is running.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt  # noqa: E402
+
+from live_imitation.evaluation import IN_GOAL, NOT_SEEN, ON_TABLE, evaluated_name, read_tries, summarize  # noqa: E402
+from live_imitation.report import effort_summary, evaluations_of, learning_curve, live_episodes  # noqa: E402
+from live_imitation.session_manifest import read_manifest  # noqa: E402
+
+# Colours: one per thing, the same in every panel. Text is always ink, never a series colour.
+INK, INK2, GRID, AXIS = "#191919", "#666666", "#e7e7e7", "#c2c2c2"
+ROLE = {"practice": "#257de0", "test": "#f47230", None: "#9c9c9c"}
+DEMO = "#9dc8f7"   # a demonstration episode: the same blue, lighter
+ENDED = [(IN_GOAL, "in the tray", "#00b894"), (ON_TABLE, "left on the table", "#f2a600"),
+         (NOT_SEEN, "not seen (still held, or off the table)", "#ee7fac"), ("other", "stopped or not judged", "#c2c2c2")]
+
+
+def _style(ax, title: str, ylabel: str = "") -> None:
+    ax.set_title(title, loc="left", fontsize=11, color=INK, pad=26)
+    ax.set_ylabel(ylabel, fontsize=9, color=INK2)
+    ax.tick_params(colors=INK2, labelsize=8, length=0)
+    ax.grid(axis="y", color=GRID, linewidth=0.8)
+    ax.set_axisbelow(True)
+    for side in ("top", "right", "left"):
+        ax.spines[side].set_visible(False)
+    ax.spines["bottom"].set_color(AXIS)
+
+
+def _empty(ax, title: str, why: str) -> None:
+    _style(ax, title)
+    ax.set_xticks([]), ax.set_yticks([]), ax.grid(False)
+    ax.text(0.5, 0.5, why, ha="center", va="center", fontsize=9, color=INK2, transform=ax.transAxes)
+
+
+def _pct_axis(ax) -> None:
+    ax.set_ylim(0, 105)
+    ax.set_yticks([0, 25, 50, 75, 100], ["0%", "25%", "50%", "75%", "100%"])
+
+
+def draw_effort(ax, rows: list[dict], demos: int) -> None:
+    title = "Share of each episode driven by the person"
+    if not rows:
+        return _empty(ax, title, "no live episodes in this session")
+    _style(ax, title, "ticks with the person in control")
+    x = [r["episode_id"] for r in rows]
+    seen = 0
+    for r in rows:
+        is_demo = seen < demos and r["outcome_y"] == 1
+        seen += is_demo
+        ax.bar(r["episode_id"], 100 * r["human_share"], width=0.7, color=DEMO if is_demo else ROLE["practice"],
+               edgecolor="white", linewidth=1, hatch=None if r["outcome_y"] else "///")
+        if r["human_share"] == 0:
+            ax.text(r["episode_id"], 2, "0%", ha="center", fontsize=8, color=INK)   # no takeover at all: say so
+    ax.set_xticks(x, [f"{r['episode_id']}\n{r['spot'] or ''}" for r in rows])
+    ax.set_xlabel("episode, and the spot it started from", fontsize=9, color=INK2)
+    _pct_axis(ax)
+    handles = [plt.Rectangle((0, 0), 1, 1, color=DEMO), plt.Rectangle((0, 0), 1, 1, color=ROLE["practice"])]
+    labels = ["demonstration", "network drives, person corrects"]
+    if any(r["outcome_y"] == 0 for r in rows):
+        handles.append(plt.Rectangle((0, 0), 1, 1, facecolor="white", edgecolor=INK2, hatch="///"))
+        labels.append("marked as failed")
+    ax.legend(handles, labels, fontsize=8, frameon=False, loc="lower left", bbox_to_anchor=(-0.01, 1.0), ncol=3, labelcolor=INK2)
+
+
+def draw_curve(ax, curve: list[dict]) -> None:
+    title = "Success with no help, as the network sees more episodes"
+    if not curve:
+        return _empty(ax, title, "no evaluations of this session yet\n(run_live.py --eval <session or snapshot>)")
+    _style(ax, title, "tries that ended in the tray")
+    ends = {role: 100 * curve[-1][role]["rate"] for role in ("practice", "test") if role in curve[-1]}
+    close = len(ends) == 2 and abs(ends["practice"] - ends["test"]) < 9          # end labels would sit on each other
+    nudge = {"practice": 9, "test": -9} if close and ends["practice"] >= ends["test"] else {"practice": -9, "test": 9} if close else {}
+    for offset, role in ((-0.12, "practice"), (0.12, "test")):
+        pts = [(p["after_episode"] + offset, p[role]) for p in curve if role in p]
+        if not pts:
+            continue
+        xs, rate = [p[0] for p in pts], [100 * p[1]["rate"] for p in pts]
+        low, high = [100 * p[1]["low"] for p in pts], [100 * p[1]["high"] for p in pts]
+        ax.vlines(xs, low, high, color=ROLE[role], linewidth=1.5, alpha=0.45)
+        ax.plot(xs, rate, color=ROLE[role], linewidth=2, marker="o", markersize=7, markeredgecolor="white", markeredgewidth=1.5,
+                clip_on=False, zorder=3)
+        ax.annotate(f"{role} spots  {pts[-1][1]['successes']}/{pts[-1][1]['tries']}", (xs[-1], rate[-1]),
+                    xytext=(12, nudge.get(role, 0)), textcoords="offset points", va="center", fontsize=8, color=INK)
+    ticks = [p["after_episode"] for p in curve]
+    ax.set_xticks(ticks, [str(t) for t in ticks])
+    ax.set_xlim(0, max(ticks) * 1.35 + 1)
+    ax.set_xlabel("episodes before the network was saved (thin lines: plausible range)", fontsize=9, color=INK2)
+    _pct_axis(ax)
+
+
+def draw_spots(ax, summary: dict | None, tries: list[dict], label: str) -> None:
+    title = f"Success by starting spot ({label})"
+    if not summary:
+        return _empty(ax, title, "no evaluation yet")
+    _style(ax, title, "tries that ended in the tray")
+    role_of = {t["spot"]: t["role"] for t in tries}
+    spots = sorted(summary["by_spot"], key=lambda s: (role_of[s] != "practice", s))
+    for i, spot in enumerate(spots):
+        c = summary["by_spot"][spot]
+        ax.bar(i, 100 * c["rate"], width=0.62, color=ROLE[role_of[spot]], edgecolor="white", linewidth=1)
+        ax.vlines(i, 100 * c["low"], 100 * c["high"], color=INK2, linewidth=1)
+        ax.text(i + 0.36, 100 * c["rate"] + 2, f"{c['successes']}/{c['tries']}", ha="left", fontsize=8, color=INK)
+    ax.set_xticks(range(len(spots)), spots)
+    ax.set_xlim(-0.6, len(spots) - 0.1)
+    ax.set_xlabel("thin lines: plausible range", fontsize=9, color=INK2)
+    _pct_axis(ax)
+    ax.legend([plt.Rectangle((0, 0), 1, 1, color=ROLE[r]) for r in ("practice", "test")], ["practice spots", "test-only spots"],
+              fontsize=8, frameon=False, loc="lower left", bbox_to_anchor=(-0.01, 1.0), ncol=2, labelcolor=INK2)
+
+
+def draw_endings(ax, tries: list[dict], label: str) -> None:
+    title = f"How the tries ended ({label})"
+    if not tries:
+        return _empty(ax, title, "no evaluation yet")
+    _style(ax, title)
+    ax.grid(False)
+    roles = [r for r in ("practice", "test") if any(t["role"] == r for t in tries)]
+    for row, role in enumerate(roles):
+        mine = [t for t in tries if t["role"] == role]
+        left = 0
+        for key, _, colour in ENDED:
+            known = {k for k, _, _ in ENDED[:3]}
+            n = sum((t["verdict"]["where"] == key and t["ended_by"] != "stopped") if key != "other"
+                    else (t["verdict"]["where"] not in known or t["ended_by"] == "stopped") for t in mine)
+            if n:
+                ax.barh(row, n, left=left, height=0.5, color=colour, edgecolor="white", linewidth=2)
+                ax.text(left + n / 2, row, str(n), ha="center", va="center", fontsize=9, color=INK)
+                left += n
+    ax.set_yticks(range(len(roles)), [f"{r} spots" for r in roles])
+    ax.set_ylim(len(roles) - 0.4, -0.6)
+    ax.spines["bottom"].set_visible(False)
+    ax.set_xticks([])
+    ax.legend([plt.Rectangle((0, 0), 1, 1, color=c) for _, _, c in ENDED], [name for _, name, _ in ENDED], fontsize=8,
+              frameon=False, loc="upper left", bbox_to_anchor=(0.0, -0.08), ncol=2, labelcolor=INK2)
+    left_on_table = [t["verdict"]["measured"] for t in tries if t["verdict"]["where"] == ON_TABLE and t["verdict"]["measured"]]
+    if left_on_table:
+        untouched = sum(m.get("moved_mm", 99) < 10 for m in left_on_table)
+        ax.text(0.0, 1.0, f"Of the {len(left_on_table)} left on the table, {untouched} had moved less than 10 mm from the start.",
+                fontsize=8, color=INK2, transform=ax.transAxes, va="bottom")
+
+
+def build(session: Path, sessions_root: Path | None = None) -> dict:
+    session = Path(session).resolve()
+    manifest = read_manifest(session) or {}
+    is_evaluation = bool((manifest.get("settings") or {}).get("eval_from"))
+    summary_path = session / "session_summary.json"
+    demos = json.loads(summary_path.read_text()).get("lock_after_episodes", 2) if summary_path.exists() else 2
+
+    if is_evaluation:
+        rows, effort = [], None
+        tries = read_tries(session)
+        evaluations = [{"session": session.name, "after_episode": None, "tries": tries, "summary": summarize(tries)}] if tries else []
+        curve, final_label = [], f"of {evaluated_name(manifest['settings']['eval_from'])}"
+    else:
+        rows = live_episodes(session)
+        effort = effort_summary(rows, demos) if rows else None
+        evaluations = evaluations_of(session, sessions_root)
+        curve = learning_curve(evaluations, final_episode=max((r["episode_id"] for r in rows), default=0))
+        final_label = "final network"
+    finals = [e for e in evaluations if e["after_episode"] is None] or evaluations[-1:]
+    final_tries = [t for e in finals for t in e["tries"]]
+    if finals and finals[0]["after_episode"] is not None:
+        final_label = f"network after episode {finals[0]['after_episode']}"
+    final_summary = summarize(final_tries) if final_tries else None
+
+    git = manifest.get("git") or {}
+    code = (git.get("short") or "unknown code") + (" + uncommitted changes" if git.get("uncommitted") else "")
+    fig, axes = plt.subplots(2, 2, figsize=(13, 8.6), facecolor="white")
+    fig.suptitle(f"{session.name}   purpose: {manifest.get('purpose', 'not recorded')}   code: {code}   "
+                 f"layout: {(manifest.get('layout') or {}).get('name') or 'not recorded'}", x=0.04, ha="left", fontsize=10, color=INK2)
+    draw_effort(axes[0, 0], rows, demos) if not is_evaluation else _empty(axes[0, 0], "Share of each episode driven by the person", "this is an evaluation: the person never drives")
+    draw_curve(axes[0, 1], curve) if not is_evaluation else _empty(axes[0, 1], "Success as the network sees more episodes", "report the live session to see its curve")
+    draw_spots(axes[1, 0], final_summary, final_tries, final_label)
+    draw_endings(axes[1, 1], final_tries, final_label)
+    fig.tight_layout(rect=(0.02, 0.02, 0.98, 0.95), h_pad=3, w_pad=3)
+    fig.savefig(session / "report.png", dpi=130)
+    plt.close(fig)
+
+    report = {
+        "session": session.name, "purpose": manifest.get("purpose"), "code": code, "human_effort": effort, "episodes": rows,
+        "learning_curve": curve, "final_evaluation": final_summary,
+        "evaluations": [{k: e[k] for k in ("session", "after_episode", "summary")} for e in evaluations],
+    }
+    (session / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+    return report
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("session", type=Path)
+    ap.add_argument("--sessions-root", type=Path, default=None, help="where to look for evaluations (default: next to the session)")
+    args = ap.parse_args()
+    report = build(args.session, args.sessions_root)
+    e = report["human_effort"]
+    print(f"{report['session']}  purpose={report['purpose']}  code={report['code']}")
+    if e:
+        print(f"  Episodes: {e['episodes']} ({e['demonstration_episodes']} demonstrations, {e['demonstration_seconds']} s of driving)")
+        print(f"  Corrections while the network drove: {e['correction_seconds']} s over {e['live_episodes']} episodes "
+              f"({e['takeovers']} takeovers, typical {e['takeover_seconds_median']} s, {e['episodes_without_takeover']} episodes with none)")
+        print(f"  Human control per success: {e['correction_seconds_per_success']} s   share of live time: {e['human_share_live']}")
+    for point in report["learning_curve"]:
+        parts = [f"{role} {point[role]['successes']}/{point[role]['tries']}" for role in ("practice", "test") if role in point]
+        print(f"  After {point['after_episode']} episodes, no help: {', '.join(parts)}")
+    f = report["final_evaluation"]
+    if f and not report["learning_curve"]:
+        print(f"  Evaluation: {f['all']['successes']}/{f['all']['tries']} (plausible range {f['all']['low']:.0%} to {f['all']['high']:.0%}); ended: {f['ended']}")
+    print(f"  Graphs: {args.session.resolve() / 'report.png'}")
+
+
+if __name__ == "__main__":
+    main()
