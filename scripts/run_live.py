@@ -38,6 +38,7 @@ def main() -> None:
     p.add_argument("--wrist-cam", type=int, default=None, help="Override wrist camera index")
     p.add_argument("--layout", type=Path, default=DEFAULT_LAYOUT, help="Placement layout for the guide window (default: six practice + three test spots)")
     p.add_argument("--no-guide", action="store_true", help="Disable the placement guide window")
+    p.add_argument("--snapshot-every", type=int, default=5, help="Save the network after every N episodes, under <session>/snapshots (default 5; 0 = only at the end)")
     p.add_argument("--eval", type=Path, default=None, metavar="SESSION", help="Test a saved session's network: frozen, no takeovers, a fixed number of tries at every spot of the layout")
     p.add_argument("--tries", type=int, default=5, help="Evaluation: tries per spot (default 5)")
     p.add_argument("--time-limit", type=float, default=30.0, help="Evaluation: seconds before a try is ended and judged (default 30)")
@@ -61,6 +62,7 @@ def main() -> None:
         no_mic=args.no_mic,
         show_view=not args.no_view,
         layout_path=None if args.no_guide else args.layout,
+        snapshot_every=args.snapshot_every,
         eval_from=args.eval,
         tries_per_spot=args.tries,
         time_limit_s=args.time_limit,

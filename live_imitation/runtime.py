@@ -8,6 +8,7 @@ with it: see live_imitation/trainer.py.
 from __future__ import annotations
 
 import json
+import threading
 import time
 from dataclasses import asdict, dataclass
 from datetime import datetime
@@ -18,7 +19,9 @@ import torch
 
 from live_imitation.buffer import CachedPatchBuffer, EpisodeArchiver
 from live_imitation.cameras import DualCameraRig, discover_macos_cameras
-from live_imitation.evaluation import NOT_JUDGED, EvalLog, EvalPlan, JudgeWorker, Try, Verdict, read_tries, summarize, task_rule
+from live_imitation.evaluation import (
+    NOT_JUDGED, EvalLog, EvalPlan, JudgeWorker, Try, Verdict, evaluated_name, read_tries, summarize, task_rule,
+)
 from live_imitation.model import CURVE_DIM, FrozenDINOv2Small
 from live_imitation.guide_window import GuideWindow
 from live_imitation.placement import Layout, SpotPlan
@@ -65,6 +68,7 @@ class LiveSessionConfig:
     no_mic: bool = False
     show_view: bool = True
     layout_path: Path | None = None  # placement layout; None = no placement guide
+    snapshot_every: int = 5        # save the network after every this many episodes (0 = only at the end)
     eval_from: Path | None = None  # a saved session to test: its network is loaded, frozen, and tried with no help
     tries_per_spot: int = 5
     time_limit_s: float = 30.0     # a try that has not ended by then is ended, and the table is judged
@@ -173,7 +177,7 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
         trainer.load_checkpoint(Path(cfg.eval_from))
         if not trainer.stats_locked:
             raise ValueError(f"The network in {cfg.eval_from} was saved before it had trained (normalization not locked)")
-        print(f"EVALUATION of {Path(cfg.eval_from).name}: network frozen at {trainer.grad_steps} training steps, "
+        print(f"EVALUATION of {evaluated_name(cfg.eval_from)}: network frozen at {trainer.grad_steps} training steps, "
               f"{cfg.tries_per_spot} tries per spot, {cfg.time_limit_s:.0f} s each")
 
     # Warm up Metal shaders with 1 dummy inference pass before enabling robot torque.
@@ -234,6 +238,7 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
 
     rec = EpisodeRecorder()  # the ticks of the episode being recorded
     limit_ticks = int(round(cfg.time_limit_s * cfg.hz))
+    snapshot_threads: list[threading.Thread] = []
     try_ended: dict | None = None  # evaluation: a try that is over and waits for the arm to be home and the table judged
 
     # Telemetry
@@ -299,6 +304,15 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
             log_event(f"Ep {episode_id} empty — press 'n' to start")
         if spot_plan is not None:
             log_event(f"Next spot: {spot_plan.episode_done().name} ('[' / ']' to pick another)")
+
+        # A copy of the network as it is now, so it can be evaluated later (--eval <session>/snapshots/ep_XXXX).
+        # It has not yet learned from the episode that just ended. Saved on its own thread: the loop does not wait.
+        if eval_plan is None and cfg.snapshot_every > 0 and episode_id % cfg.snapshot_every == 0 and trainer.stats_locked:
+            snap_dir = session_dir / "snapshots" / f"ep_{episode_id:04d}"
+            saver = threading.Thread(target=trainer.save_checkpoint, args=(snap_dir,), name="snapshot", daemon=True)
+            saver.start()
+            snapshot_threads.append(saver)
+            log_event(f"Snapshot of the network after Ep {episode_id} -> snapshots/{snap_dir.name}")
 
         rec.clear()
 
@@ -597,7 +611,7 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
                     guide_win.show(cams.front.latest().raw_bgr, shown_plan.number)
 
                 # Periodic 5s heartbeat in Terminal ONLY while actively training (never spams!)
-                if trainer.stats_locked and (t_start - last_train_log_ts) >= 5.0:
+                if trainer.stats_locked and eval_plan is None and (t_start - last_train_log_ts) >= 5.0:
                     last_train_log_ts = t_start
                     log_event(telemetry)
 
@@ -614,6 +628,8 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
             commit_episode(outcome_y=0)
     finally:
         mic.stop()
+        for saver in snapshot_threads:
+            saver.join(timeout=10.0)
         trainer.stop()
         trainer.save_checkpoint(session_dir)
         archiver.close()
@@ -637,7 +653,7 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
     results = {"episodes": len(episodes_meta), "successes": sum(e["outcome_y"] for e in episodes_meta), "grad_steps": trainer.grad_steps}
     if eval_plan is not None:
         summary["evaluation"] = {"of_session": str(cfg.eval_from), "tries_planned": len(eval_plan.order), **summarize(read_tries(session_dir))}
-        results = {"evaluation_of": Path(cfg.eval_from).name, **summary["evaluation"]["all"]}
+        results = {"evaluation_of": evaluated_name(cfg.eval_from), **summary["evaluation"]["all"]}
     out_path = session_dir / "session_summary.json"
     out_path.write_text(json.dumps(summary, indent=2) + "\n")
     finish_manifest(session_dir, **results)

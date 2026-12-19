@@ -112,6 +112,14 @@ def check(summary: dict, rig: FakeRig, session: Path) -> None:
     assert (session / "policy.pt").exists() and (session / "stats.json").exists() and (session / "session_summary.json").exists()
     print("ok  every episode, the checkpoint and the summary were saved")
 
+    snaps = sorted(d.name for d in (session / "snapshots").iterdir())
+    assert snaps == ["ep_0003", "ep_0004"], snaps        # a snapshot per episode here, but none before the network exists
+    early = torch.load(session / "snapshots" / "ep_0003" / "policy.pt", map_location="cpu")
+    final = torch.load(session / "policy.pt", map_location="cpu")
+    assert 0 < early["grad_steps"] < final["grad_steps"] and early["stats_locked"], (early["grad_steps"], final["grad_steps"])
+    assert (session / "snapshots" / "ep_0003" / "stats.json").exists()
+    print(f"ok  snapshots saved after episodes 3 and 4 ({early['grad_steps']} steps, then more), none before training began")
+
     demo = np.load(session / "ep_0001_y1.npz")
     human = demo["human"]
     assert human[:3].sum() == 0 and human[-10:].all() and len(demo["plan_ticks"]) == 0, human
@@ -142,7 +150,7 @@ def check(summary: dict, rig: FakeRig, session: Path) -> None:
     print(f"ok  manifest written and completed (code {m['git']['short']})")
 
 
-def check_evaluation(summary: dict, rig: FakeRig, session: Path, trained: dict, trained_session: Path) -> None:
+def check_evaluation(summary: dict, rig: FakeRig, session: Path, evaluated: Path) -> None:
     tries = [json.loads(line) for line in (session / "eval_tries.jsonl").read_text().splitlines()]
     assert [t["ended_by"] for t in tries] == ["time_limit", "key_w", "stopped", "key_f"], tries
     assert [t["index"] for t in tries] == [1, 2, 3, 4] and len(summary["episodes"]) == 4
@@ -158,9 +166,10 @@ def check_evaluation(summary: dict, rig: FakeRig, session: Path, trained: dict, 
     assert summary["evaluation"]["all"] == {"successes": 1, "tries": 4, "rate": 0.25, "low": 0.046, "high": 0.699}, summary["evaluation"]["all"]
     print("ok  with the table not measurable, only the try marked 'w' counts: 1 of 4 (plausible range 5% to 70%)")
 
-    before = torch.load(trained_session / "policy.pt", map_location="cpu")["model_state_dict"]
-    after = torch.load(session / "policy.pt", map_location="cpu")["model_state_dict"]
-    assert all(torch.equal(before[k], after[k]) for k in before) and summary["grad_steps"] == trained["grad_steps"]
+    loaded = torch.load(evaluated / "policy.pt", map_location="cpu")
+    before, after = loaded["model_state_dict"], torch.load(session / "policy.pt", map_location="cpu")["model_state_dict"]
+    assert all(torch.equal(before[k], after[k]) for k in before) and summary["grad_steps"] == loaded["grad_steps"]
+    assert not (session / "snapshots").exists()          # an evaluation saves no snapshots of its own
     assert summary["buffer_frames_D_H"] == 0 and summary["success_episodes"] == 0 and summary["trainer_error"] is None
     print(f"ok  nothing was learned: the network is identical to the one loaded ({summary['grad_steps']} steps)")
 
@@ -178,24 +187,26 @@ def check_evaluation(summary: dict, rig: FakeRig, session: Path, trained: dict, 
     print(f"ok  the arm glided home by itself after the last try ({off_home:.2f} deg from Home)")
 
     m = json.loads((session / "manifest.json").read_text())
-    assert m["complete"] and m["results"]["evaluation_of"] == trained_session.name and m["results"]["tries"] == 4, m["results"]
+    assert m["complete"] and m["results"]["evaluation_of"] == f"{evaluated.parent.parent.name}/ep_0003", m["results"]
+    assert m["results"]["tries"] == 4
     assert m["layout"]["name"] == "dry_run_two_spots" and (session / "layout.json").exists()
     print("ok  manifest names the session that was evaluated and keeps the layout")
 
 
 if __name__ == "__main__":
-    summary, rig, session = run()
+    summary, rig, session = run(snapshot_every=1)
     print("\n--- checks ---")
     check(summary, rig, session)
     print("live loop dry run passed\n")
 
     layout_path = session.parent / "two_spots.json"
     layout_path.write_text(json.dumps(EVAL_LAYOUT))
+    snapshot = session / "snapshots" / "ep_0003"       # evaluate the network as it was mid-session, not the final one
     eval_summary, eval_rig, eval_session = run(
-        EVAL_SCRIPT, eval_from=session, layout_path=layout_path, tries_per_spot=2, time_limit_s=2.0, purpose="dry run eval",
+        EVAL_SCRIPT, eval_from=snapshot, snapshot_every=1, layout_path=layout_path, tries_per_spot=2, time_limit_s=2.0, purpose="dry run eval",
     )
     print("\n--- evaluation checks ---")
-    check_evaluation(eval_summary, eval_rig, eval_session, summary, session)
+    check_evaluation(eval_summary, eval_rig, eval_session, snapshot)
     shutil.rmtree(session.parent, ignore_errors=True)
     shutil.rmtree(eval_session.parent, ignore_errors=True)
     print("evaluation dry run passed")

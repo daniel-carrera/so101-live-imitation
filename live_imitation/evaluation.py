@@ -239,6 +239,12 @@ class EvalLog:
             f.write(json.dumps({**asdict(t), "success": t.success}) + "\n")
 
 
+def evaluated_name(path: Path | str) -> str:
+    """What was evaluated, as text: a session ("20261219_130925") or a snapshot of one ("20261219_130925/ep_0010")."""
+    path = Path(path)
+    return f"{path.parent.parent.name}/{path.name}" if path.parent.name == "snapshots" else path.name
+
+
 def read_tries(session_dir: Path) -> list[dict]:
     path = Path(session_dir) / TRIES_FILE
     return [json.loads(line) for line in path.read_text().splitlines() if line.strip()] if path.exists() else []
