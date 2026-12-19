@@ -125,3 +125,22 @@ class FakeMic:
     def arm(self, debounce_s: float | None = None) -> None: ...
     def disarm(self) -> None: ...
     def consume_trigger(self) -> bool: return False
+
+
+class FakeViewer:
+    """Keeps every banner the loop would have shown in the camera window."""
+
+    banners: list[str] = []          # shared, so a test can read them after the session
+
+    def __init__(self, *args, **kwargs) -> None:
+        FakeViewer.banners = []
+
+    def start(self) -> None: ...
+    def close(self) -> None: ...
+
+    def poll_keys(self) -> list[str]:
+        return []
+
+    def publish(self, pair_rgb, mode, banner: str, telemetry: str = "") -> None:
+        if not FakeViewer.banners or FakeViewer.banners[-1] != banner:
+            FakeViewer.banners.append(banner)

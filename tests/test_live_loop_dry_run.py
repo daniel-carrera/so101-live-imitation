@@ -24,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import live_imitation.runtime as runtime
-from fake_rig import START_Q, FakeCameras, FakeKeyboard, FakeMic, FakeRig, Script
+from fake_rig import START_Q, FakeCameras, FakeKeyboard, FakeMic, FakeRig, FakeViewer, Script
 
 # One list of keys per tick (20 ticks a second). n = start, SPACE = take over / hand back, w = success, q = quit.
 SCRIPT = Script(
@@ -71,6 +71,7 @@ def run(script: Script = SCRIPT, **settings) -> tuple[dict, FakeRig, Path]:
         "SO101Rig": lambda cfg: rig,
         "MicVoiceTrigger": FakeMic,
         "RawKeyboard": lambda: FakeKeyboard(script),
+        "NetViewDisplay": FakeViewer,
     }
     saved = {name: getattr(runtime, name) for name in patches}
     session_root = Path(tempfile.mkdtemp(prefix="dry_run_"))
@@ -78,7 +79,7 @@ def run(script: Script = SCRIPT, **settings) -> tuple[dict, FakeRig, Path]:
         for name, fake in patches.items():
             setattr(runtime, name, fake)
         cfg = runtime.LiveSessionConfig(**{
-            "no_mic": True, "show_view": False, "purpose": "dry run", "layout_path": None, "cam_warmup_s": 0.0,
+            "no_mic": True, "show_view": True, "purpose": "dry run", "layout_path": None, "cam_warmup_s": 0.0,
             "sessions_root": session_root, **settings,
         })
         summary = runtime.run_live_session(cfg)
@@ -128,6 +129,11 @@ def check(summary: dict, rig: FakeRig, session: Path) -> None:
     assert rig.shut_down and summary["arm_shutdown_state"] == "holding"
     work = summary["loop_work_ms"]
     assert work["median"] < 25.0, work
+    shown = FakeViewer.banners
+    assert any("HUMAN [h=1] RECORDING" in b for b in shown) and any("AUTO [LIVE POLICY]" in b for b in shown), shown[:5]
+    assert any(b.startswith("STANDBY (after Ep 4)") for b in shown)
+    print(f"ok  the camera window was told each mode ({len(shown)} different banners)")
+
     print(f"ok  shut down holding the arm; loop work {work['median']} ms median, {work['max']} ms max, {work['misses_ge_50ms']} ticks over 50 ms")
 
     m = json.loads((session / "manifest.json").read_text())
@@ -161,6 +167,11 @@ def check_evaluation(summary: dict, rig: FakeRig, session: Path, trained: dict, 
     assert summary["inference_ms"]["queries"] >= 15 and rig.biggest_jump <= 15.0 + 1e-3
     assert all(np.load(f)["human"].sum() == 0 for f in session.glob("ep_*.npz"))
     print(f"ok  the network drove every try ({summary['inference_ms']['queries']} plans), with no tick of human control")
+
+    counts = [b.split(" s LEFT")[0].strip() for b in FakeViewer.banners if " s LEFT | EVALUATION try 1 of 4" in b]
+    assert counts == ["2", "1"], counts
+    assert not any("LIVE POLICY" in b or "takeover" in b for b in FakeViewer.banners)
+    print("ok  the camera window counted the try down: 2 s left, then 1 s left")
 
     off_home = float(np.max(np.abs(rig.follower - START_Q)))
     assert off_home < 2.0, off_home   # the fake servo trails its last goal by a little; the real one settles on it

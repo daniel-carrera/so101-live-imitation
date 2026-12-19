@@ -586,7 +586,8 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
                     else:
                         v_mode = MODE_AUTO
                         if eval_plan is not None:
-                            v_banner = f"EVALUATION {eval_plan.progress()} (t={len(rec)}/{limit_ticks}) | SPACE=STOP  'w'/'f'=your verdict"
+                            left_s = -(-(limit_ticks - len(rec)) // int(cfg.hz))  # whole seconds left in this try, rounded up
+                            v_banner = f"{left_s:2d} s LEFT | EVALUATION {eval_plan.progress()} | SPACE=STOP  'w'/'f'=your verdict"
                         elif trainer.stats_locked:
                             v_banner = f"Ep {episode_id} AUTO [LIVE POLICY] (t={len(rec)}) | SPACE=takeover  'w'=SUCCESS  'f'=FAIL"
                         else:
