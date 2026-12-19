@@ -18,6 +18,7 @@ import torch
 
 from live_imitation.buffer import CachedPatchBuffer, EpisodeArchiver
 from live_imitation.cameras import DualCameraRig, discover_macos_cameras
+from live_imitation.evaluation import NOT_JUDGED, EvalLog, EvalPlan, JudgeWorker, Try, Verdict, read_tries, summarize, task_rule
 from live_imitation.model import CURVE_DIM, FrozenDINOv2Small
 from live_imitation.guide_window import GuideWindow
 from live_imitation.placement import Layout, SpotPlan
@@ -64,6 +65,10 @@ class LiveSessionConfig:
     no_mic: bool = False
     show_view: bool = True
     layout_path: Path | None = None  # placement layout; None = no placement guide
+    eval_from: Path | None = None  # a saved session to test: its network is loaded, frozen, and tried with no help
+    tries_per_spot: int = 5
+    time_limit_s: float = 30.0     # a try that has not ended by then is ended, and the table is judged
+    eval_seed: int = 0             # the order of the tries
     purpose: str = "unspecified"  # what this session is for, e.g. demos, baseline, eval (kept in the manifest)
     note: str = ""
     release_on_exit: bool = False
@@ -84,6 +89,12 @@ def _rms_bar(rms: float, thresh: float, width: int = 10) -> str:
 def run_live_session(cfg: LiveSessionConfig) -> dict:
     ts_name = datetime.now().strftime("%Y%m%d_%H%M%S")
     session_dir = cfg.sessions_root / ts_name
+    if cfg.eval_from is not None:  # refuse before anything is opened or switched on
+        if cfg.layout_path is None:
+            raise ValueError("Evaluation needs a layout: it holds the spots to try and the rule for success")
+        if not (Path(cfg.eval_from) / "policy.pt").exists():
+            raise FileNotFoundError(f"No saved network (policy.pt) in {cfg.eval_from}")
+        task_rule(Layout.load(cfg.layout_path))  # raises if the layout names a success rule that does not exist
     session_dir.mkdir(parents=True, exist_ok=True)
 
     # What this session runs on: the commit, the layout, the table reference and every setting.
@@ -133,6 +144,18 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
     elif cfg.layout_path is not None:
         print("Placement guide off: no empty-table picture (run: python scripts/table_check.py --set-empty)")
 
+    # Evaluation: a saved network, frozen, tried a fixed number of times at every spot with no help.
+    eval_plan: EvalPlan | None = None
+    eval_log: EvalLog | None = None
+    judge_worker: JudgeWorker | None = None
+    if cfg.eval_from is not None:
+        eval_layout = Layout.load(cfg.layout_path)
+        eval_plan = EvalPlan(eval_layout, cfg.tries_per_spot, seed=cfg.eval_seed)
+        eval_log = EvalLog(session_dir)
+        judge_worker = JudgeWorker(eval_layout, EMPTY_TABLE_PICTURE)
+        spot_plan = None  # the guide follows the evaluation's order, not the practice rotation
+    shown_plan = eval_plan if eval_plan is not None else spot_plan  # the spot the guide shows and the episode records
+
     # 2. Load FrozenDINOv2Small + pre-allocated fp16 replay slab + cooperative trainer.
     print("Loading FrozenDINOv2Small (pretrained) + pre-allocating fp16 patch buffer...")
     encoder = FrozenDINOv2Small(img_size=140, pretrained=True, use_hub=False).to(device).eval()
@@ -146,6 +169,12 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
         lock_after_episodes=cfg.lock_after_episodes,
     )
     archiver = EpisodeArchiver(session_dir)
+    if cfg.eval_from is not None:
+        trainer.load_checkpoint(Path(cfg.eval_from))
+        if not trainer.stats_locked:
+            raise ValueError(f"The network in {cfg.eval_from} was saved before it had trained (normalization not locked)")
+        print(f"EVALUATION of {Path(cfg.eval_from).name}: network frozen at {trainer.grad_steps} training steps, "
+              f"{cfg.tries_per_spot} tries per spot, {cfg.time_limit_s:.0f} s each")
 
     # Warm up Metal shaders with 1 dummy inference pass before enabling robot torque.
     dummy_pair, _ = cams.get_pair()
@@ -179,7 +208,8 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
     executor.reset(q0)
     home_q = q0.copy()
 
-    trainer.start()
+    if eval_plan is None:
+        trainer.start()  # in evaluation the training thread never runs: the network stays as it was saved
     archiver.start()
 
     print(
@@ -203,6 +233,8 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
     going_home_t0 = 0.0
 
     rec = EpisodeRecorder()  # the ticks of the episode being recorded
+    limit_ticks = int(round(cfg.time_limit_s * cfg.hz))
+    try_ended: dict | None = None  # evaluation: a try that is over and waits for the arm to be home and the table judged
 
     # Telemetry
     episodes_meta: list[dict] = []
@@ -252,11 +284,13 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
         ep = rec.finish(episode_id, outcome_y)
         if ep is not None:
             archiver.submit(ep)
-            if outcome_y == 1:
+            if outcome_y == 1 and eval_plan is None:
                 trainer.submit_episode(ep)
             meta = episode_record(ep, grad_steps=trainer.grad_steps, buffer_frames=buffer.size)
             episodes_meta.append(meta)
             tag = "SUCCESS y=1 -> learner" if outcome_y == 1 else "FAIL y=0 -> archived"
+            if eval_plan is not None:
+                tag = "evaluation try -> archived, not learned from"
             log_event(
                 f"Ep {episode_id} SAVED ({tag}, h1={meta['h1_steps']}/{meta['steps']}, max_load={meta['arm_max_load_pct']:.0f}%, "
                 f"max_curr={meta['arm_max_current_ma']:.0f}mA, max_err={meta['arm_max_track_err_deg']:.1f}°) — 'g'=Home, 'n'=next"
@@ -267,6 +301,39 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
             log_event(f"Next spot: {spot_plan.episode_done().name} ('[' / ']' to pick another)")
 
         rec.clear()
+
+    def record_try(verdict: Verdict) -> None:
+        """Evaluation: write the try that just ended to the results file and move on to the next spot."""
+        nonlocal try_ended
+        spot = try_ended["spot"]
+        t = Try(eval_plan.done_count + 1, try_ended["episode_id"], spot.name, spot.role, try_ended["ended_by"],
+                round(try_ended["seconds"], 2), verdict, try_ended["human_says"])
+        eval_log.add(t)
+        eval_plan.try_done()
+        try_ended = None
+        log_event(
+            f"Try {t.index}: {spot.name} ({spot.role}) -> {'SUCCESS' if t.success else 'not a success'} "
+            f"[{verdict.where}{', ' + str(verdict.measured) if verdict.measured else ''}] | next: {eval_plan.progress()}"
+        )
+
+    def end_try(ended_by: str, human_says: int | None, fq: np.ndarray, now: float) -> None:
+        """Evaluation: stop the try, save its episode, and send the arm home so the camera can see the table.
+
+        A try the person stopped with SPACE holds where it is instead, and is recorded at once as not a success.
+        The episode file's y is the person's key (1 only after 'w'); the results file holds the judged outcome.
+        """
+        nonlocal try_ended, going_home_ramp, going_home_t0
+        seconds = len(rec) / cfg.hz
+        commit_episode(outcome_y=1 if human_says == 1 else 0)
+        try_ended = {"episode_id": episode_id, "spot": eval_plan.spot, "ended_by": ended_by, "seconds": seconds,
+                     "human_says": human_says, "settle_ticks": int(cfg.hz * 0.5), "sent": False}
+        if ended_by == "stopped":
+            log_event("Try STOPPED by you: holding still ('g' = glide Home)")
+            record_try(Verdict(NOT_JUDGED, None))
+        else:
+            going_home_ramp = CosineSyncRamp(fq, home_q, speed_dps=50.0)
+            going_home_t0 = now
+            log_event(f"Try ended ({ended_by}): gliding Home, then judging the table")
 
     try:
         with RawKeyboard() as kb:
@@ -291,6 +358,8 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
                         if in_episode:
                             commit_episode(outcome_y=0)
                         stop_now = True
+                    elif ch == " " and eval_plan is not None and in_episode:
+                        end_try("stopped", None, follower_q, t_start)  # no takeovers in evaluation: SPACE stops the try
                     elif ch == " ":
                         going_home_ramp = None
                         if sm.mode == ControlMode.AUTO:
@@ -318,25 +387,32 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
                             msg="Sync cancelled -> AUTO" if in_episode else "Sync cancelled -> STANDBY",
                         )
                     elif not in_episode:
-                        if ch in ("n", "N", "\n", "\r"):
+                        if ch in ("n", "N", "\n", "\r") and eval_plan is not None and (try_ended is not None or eval_plan.finished):
+                            log_event("Wait: the last try is still being judged" if try_ended is not None
+                                      else "All tries are done: press 'q' to save and quit")
+                        elif ch in ("n", "N", "\n", "\r"):
                             going_home_ramp = None
                             rig.disable_leader_torque()
                             mic.disarm()
                             episode_id += 1
                             in_episode = True
                             planned = (
-                                {"name": spot_plan.spot.name, "role": spot_plan.spot.role, "centre_mm": list(spot_plan.spot.centre_mm)}
-                                if spot_plan is not None
+                                {"name": shown_plan.spot.name, "role": shown_plan.spot.role, "centre_mm": list(shown_plan.spot.centre_mm)}
+                                if shown_plan is not None
                                 else None
                             )
                             table_log.record(episode_id, cams.front.latest().raw_bgr, planned)  # measured on a background thread
+                            if judge_worker is not None:
+                                judge_worker.start(episode_id, cams.front.latest().raw_bgr)  # where the object starts
                             if guide_win is not None:
                                 guide_win.pause()
                             rec.clear()
                             sm.exit_to_auto()
                             executor.clear_chunk()
                             log_event(
-                                f"Ep {episode_id} START (LIVE AUTO POLICY)"
+                                f"Ep {episode_id} START (EVALUATION {eval_plan.progress()}; SPACE = stop)"
+                                if eval_plan is not None
+                                else f"Ep {episode_id} START (LIVE AUTO POLICY)"
                                 if trainer.stats_locked
                                 else f"Ep {episode_id} START (demo {buffer.success_episodes + 1}/{cfg.lock_after_episodes}: SPACE to steer)"
                             )
@@ -352,6 +428,11 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
                             going_home_ramp = CosineSyncRamp(follower_q, home_q, speed_dps=50.0)
                             going_home_t0 = t_start
                             log_event("Gliding follower smoothly to Home pose...")
+                    elif eval_plan is not None:  # evaluation: your key ends the try and is kept beside the table's verdict
+                        if ch in ("w", "W"):
+                            end_try("key_w", 1, follower_q, t_start)
+                        elif ch in ("f", "F"):
+                            end_try("key_f", 0, follower_q, t_start)
                     else:
                         if ch in ("w", "W"):
                             commit_episode(outcome_y=1)
@@ -390,7 +471,8 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
                         executor.record_commanded(cmd_q)
                         if going_home_ramp.is_ramp_done(elapsed):
                             going_home_ramp = None
-                            log_event("At Home pose — reset object and press 'n' (or Enter)")
+                            if try_ended is None:
+                                log_event("At Home pose — reset object and press 'n' (or Enter)")
                 else:
                     if sm.mode == ControlMode.SYNCING:
                         leader_wp, became_ready = sm.step_sync(leader_q, now=t_start)
@@ -447,6 +529,21 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
                     loads_pct, currents_ma = rig.read_follower_effort()
 
                     rec.add(pair_u8, follower_q, cmd_q, h_flag, t_start, loads_pct, currents_ma)
+                    if eval_plan is not None and len(rec) >= limit_ticks:
+                        end_try("time_limit", None, follower_q, t_start)
+
+                # Evaluation: once the arm is home (or its glide was interrupted), wait half a second for a
+                # fresh picture, have the table judged on the background thread, and record the verdict.
+                if try_ended is not None and not in_episode and going_home_ramp is None:
+                    if not try_ended["sent"]:
+                        try_ended["settle_ticks"] -= 1
+                        if try_ended["settle_ticks"] <= 0:
+                            judge_worker.end(try_ended["episode_id"], cams.front.latest().raw_bgr)
+                            try_ended["sent"] = True
+                    else:
+                        for judged_id, verdict in judge_worker.poll():
+                            if try_ended is not None and judged_id == try_ended["episode_id"]:
+                                record_try(verdict)
 
                 t_work_ms = (time.perf_counter() - t_start) * 1000.0
                 loop_work_ms.append(t_work_ms)
@@ -488,13 +585,15 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
                         v_banner = f"Ep {episode_id} HUMAN [h=1] RECORDING (t={len(rec)}) | 'w'=SUCCESS  'f'=FAIL  'DONE'=AUTO"
                     else:
                         v_mode = MODE_AUTO
-                        if trainer.stats_locked:
+                        if eval_plan is not None:
+                            v_banner = f"EVALUATION {eval_plan.progress()} (t={len(rec)}/{limit_ticks}) | SPACE=STOP  'w'/'f'=your verdict"
+                        elif trainer.stats_locked:
                             v_banner = f"Ep {episode_id} AUTO [LIVE POLICY] (t={len(rec)}) | SPACE=takeover  'w'=SUCCESS  'f'=FAIL"
                         else:
                             v_banner = f"Ep {episode_id} AUTO [HOLD demo {buffer.success_episodes}/{cfg.lock_after_episodes}] | SPACE=steer  'w'=SUCCESS"
                     viewer.publish(pair_u8, v_mode, v_banner, telemetry)
                 if guide_win is not None and not in_episode:
-                    guide_win.show(cams.front.latest().raw_bgr, spot_plan.number)
+                    guide_win.show(cams.front.latest().raw_bgr, shown_plan.number)
 
                 # Periodic 5s heartbeat in Terminal ONLY while actively training (never spams!)
                 if trainer.stats_locked and (t_start - last_train_log_ts) >= 5.0:
@@ -518,6 +617,8 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
         trainer.save_checkpoint(session_dir)
         archiver.close()
         table_log.close()
+        if judge_worker is not None:
+            judge_worker.close()
         if guide_win is not None:
             guide_win.close()
         if viewer is not None:
@@ -532,10 +633,13 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
         policy_lags_ms=policy_lags_ms, cam_ages_ms=cam_ages_ms, max_step_seen=max_step_seen,
         arm_state=arm_state, episodes=episodes_meta,
     )
+    results = {"episodes": len(episodes_meta), "successes": sum(e["outcome_y"] for e in episodes_meta), "grad_steps": trainer.grad_steps}
+    if eval_plan is not None:
+        summary["evaluation"] = {"of_session": str(cfg.eval_from), "tries_planned": len(eval_plan.order), **summarize(read_tries(session_dir))}
+        results = {"evaluation_of": Path(cfg.eval_from).name, **summary["evaluation"]["all"]}
     out_path = session_dir / "session_summary.json"
     out_path.write_text(json.dumps(summary, indent=2) + "\n")
-    finish_manifest(session_dir, episodes=len(episodes_meta),
-                    successes=sum(e["outcome_y"] for e in episodes_meta), grad_steps=trainer.grad_steps)
+    finish_manifest(session_dir, **results)
     print("\n=== LIVE IMITATION SESSION SUMMARY ===")
     print(json.dumps(summary, indent=2))
     print(f"Saved checkpoint & summary to {session_dir}")

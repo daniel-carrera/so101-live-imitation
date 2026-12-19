@@ -132,6 +132,79 @@ def judge(reading: TableReading | None, layout: Layout, start_near_mm: tuple[flo
     return RULES[name](reading, layout, layout.task, start_near_mm)
 
 
+class JudgeWorker:
+    """Measures the table on a background thread, so the 20 Hz loop never waits for it.
+
+    `start` notes where the object is when a try begins; `end` judges the try; `poll` hands back finished
+    verdicts. If the table cannot be measured, the verdict is NOT_JUDGED and the person's key decides.
+    """
+
+    def __init__(self, layout: Layout, reference_path: Path, say=print) -> None:
+        import queue
+        import threading
+
+        import cv2
+
+        from live_imitation.table_objects import TableError, TableFinder
+
+        self.layout = layout
+        self._finder = None
+        if task_rule(layout) != "person":
+            try:
+                if not Path(reference_path).exists():
+                    raise TableError("no empty-table picture (run: python scripts/table_check.py --set-empty)")
+                finder = TableFinder()
+                finder.set_reference(cv2.imread(str(reference_path)))
+                self._finder = finder
+            except (TableError, OSError, ValueError) as err:
+                say(f"The table will not be judged, only your w / f key: {err}")
+        self._starts: dict[int, tuple[float, float]] = {}
+        self._jobs: queue.Queue = queue.Queue()
+        self._done: queue.Queue = queue.Queue()
+        self._thread = threading.Thread(target=self._work, name="eval-judge", daemon=True)
+        self._thread.start()
+
+    def start(self, episode_id: int, frame_bgr) -> None:
+        self._jobs.put(("start", episode_id, frame_bgr))
+
+    def end(self, episode_id: int, frame_bgr) -> None:
+        self._jobs.put(("end", episode_id, frame_bgr))
+
+    def poll(self) -> list[tuple[int, Verdict]]:
+        out = []
+        while not self._done.empty():
+            out.append(self._done.get_nowait())
+        return out
+
+    def close(self) -> None:
+        self._jobs.put(None)
+        self._thread.join(timeout=2.0)
+
+    def _read(self, frame_bgr):
+        try:
+            return self._finder.find(frame_bgr) if self._finder is not None else None
+        except Exception:  # noqa: BLE001 - a measurement must never stop the session
+            return None
+
+    def _work(self) -> None:
+        while True:
+            job = self._jobs.get()
+            if job is None:
+                return
+            kind, episode_id, frame = job
+            reading = self._read(frame)
+            if kind == "start":
+                found = find_object(reading, self.layout.task.get("object", self.layout.object_label)) if reading else None
+                if found is not None:
+                    self._starts[episode_id] = found.near_mm
+                continue
+            try:
+                verdict = judge(reading, self.layout, self._starts.get(episode_id))
+            except Exception:  # noqa: BLE001
+                verdict = Verdict(NOT_JUDGED, None)
+            self._done.put((episode_id, verdict))
+
+
 @dataclass(frozen=True)
 class Try:
     index: int               # 1-based, in the order run

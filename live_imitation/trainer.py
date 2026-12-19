@@ -102,6 +102,16 @@ class CooperativeMPSTrainer:
         if self._thread.is_alive():
             self._thread.join(timeout=5.0)
 
+    def load_checkpoint(self, session_dir: Path) -> None:
+        """Start from a saved session's network (policy.pt). Fails loudly if the architecture differs."""
+        ckpt = torch.load(Path(session_dir) / "policy.pt", map_location=self.device)
+        with self._gpu_lock:
+            self.train_policy.load_state_dict(ckpt["model_state_dict"], strict=True)
+            self.optimizer.load_state_dict(ckpt["optimizer_state_dict"])
+            self.grad_steps = int(ckpt["grad_steps"])
+            self.stats_locked = bool(ckpt["stats_locked"])
+        self._publish_weights()
+
     def submit_episode(self, ep: EpisodeData) -> None:
         if ep.outcome_y == 1:
             self._ingest_q.put(ep)

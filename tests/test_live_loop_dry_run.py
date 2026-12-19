@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The whole live loop with a fake arm: two demonstrations, then the network drives, with one takeover.
+Then an evaluation of the network that session saved: four tries with no help, nothing learned.
 
-SLOW (about 25 s; uses the GPU). It runs live_imitation/runtime.py unchanged, at the real 20 Hz, with the
+SLOW (about 50 s; uses the GPU). It runs live_imitation/runtime.py unchanged, at the real 20 Hz, with the
 arm, cameras, keyboard and microphone swapped for the stand-ins in tests/fake_rig.py. What it protects: a
 change to the loop that only shows up once a session is under way (a mode that is never left, an episode
 that is not saved, the network never being asked, a command larger than the clamp).
@@ -17,12 +18,13 @@ import tempfile
 from pathlib import Path
 
 import numpy as np
+import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import live_imitation.runtime as runtime
-from fake_rig import FakeCameras, FakeKeyboard, FakeMic, FakeRig, Script
+from fake_rig import START_Q, FakeCameras, FakeKeyboard, FakeMic, FakeRig, Script
 
 # One list of keys per tick (20 ticks a second). n = start, SPACE = take over / hand back, w = success, q = quit.
 SCRIPT = Script(
@@ -40,23 +42,45 @@ SCRIPT = Script(
 )
 
 
-def run() -> tuple[dict, FakeRig, Path]:
-    rig = FakeRig(SCRIPT)
+# Evaluation of the session above: two spots, two tries each, 2 s per try.
+EVAL_SCRIPT = Script(
+    keys={
+        5: "n",                # try 1 runs into the 2 s time limit at tick 45, then the arm glides home
+        47: "n",               # refused: the try is still being judged
+        130: "n", 150: "w",    # try 2: the person says success
+        260: "n", 275: " ",    # try 3: the person stops it; the arm holds
+        300: "g",              # ... and is sent home by hand
+        390: "n", 410: "f",    # try 4: the person says failure
+        520: "n",              # refused: all tries are done
+        525: "q",
+    },
+)
+EVAL_LAYOUT = {
+    "name": "dry_run_two_spots", "object": "orange", "object_size_mm": 30, "tolerance_mm": 5,
+    "goals": [{"name": "tray", "centre_mm": [187.4, 106.6], "size_mm": [72, 80]}],
+    "task": {"success": "object_in_goal", "goal": "tray"},
+    "spots": [{"name": "A2", "centre_mm": [25, 75], "role": "practice"}, {"name": "A1", "centre_mm": [25, 25], "role": "test"}],
+}
+
+
+def run(script: Script = SCRIPT, **settings) -> tuple[dict, FakeRig, Path]:
+    rig = FakeRig(script)
     patches = {
         "discover_macos_cameras": lambda: (["front", "wrist"], 0, 1),
         "DualCameraRig": lambda f, w, size=140: FakeCameras(rig),
         "SO101Rig": lambda cfg: rig,
         "MicVoiceTrigger": FakeMic,
-        "RawKeyboard": lambda: FakeKeyboard(SCRIPT),
+        "RawKeyboard": lambda: FakeKeyboard(script),
     }
     saved = {name: getattr(runtime, name) for name in patches}
     session_root = Path(tempfile.mkdtemp(prefix="dry_run_"))
     try:
         for name, fake in patches.items():
             setattr(runtime, name, fake)
-        cfg = runtime.LiveSessionConfig(
-            no_mic=True, show_view=False, purpose="dry run", layout_path=None, cam_warmup_s=0.0, sessions_root=session_root,
-        )
+        cfg = runtime.LiveSessionConfig(**{
+            "no_mic": True, "show_view": False, "purpose": "dry run", "layout_path": None, "cam_warmup_s": 0.0,
+            "sessions_root": session_root, **settings,
+        })
         summary = runtime.run_live_session(cfg)
     finally:
         for name, real in saved.items():
@@ -112,9 +136,55 @@ def check(summary: dict, rig: FakeRig, session: Path) -> None:
     print(f"ok  manifest written and completed (code {m['git']['short']})")
 
 
+def check_evaluation(summary: dict, rig: FakeRig, session: Path, trained: dict, trained_session: Path) -> None:
+    tries = [json.loads(line) for line in (session / "eval_tries.jsonl").read_text().splitlines()]
+    assert [t["ended_by"] for t in tries] == ["time_limit", "key_w", "stopped", "key_f"], tries
+    assert [t["index"] for t in tries] == [1, 2, 3, 4] and len(summary["episodes"]) == 4
+    assert sorted(t["spot"] for t in tries) == ["A1", "A1", "A2", "A2"]
+    print("ok  four tries ended as scripted (time limit, 'w', stopped, 'f'); the two early 'n' presses were refused")
+
+    assert 1.95 <= tries[0]["seconds"] <= 2.05, tries[0]["seconds"]
+    print(f"ok  the time limit ended try 1 after {tries[0]['seconds']} s")
+
+    # The fake camera shows no table tags, so the table cannot be measured and the person's key decides.
+    assert all(t["verdict"]["where"] == "not_judged" and t["verdict"]["success"] is None for t in tries)
+    assert [t["success"] for t in tries] == [False, True, False, False], [t["success"] for t in tries]
+    assert summary["evaluation"]["all"] == {"successes": 1, "tries": 4, "rate": 0.25, "low": 0.046, "high": 0.699}, summary["evaluation"]["all"]
+    print("ok  with the table not measurable, only the try marked 'w' counts: 1 of 4 (plausible range 5% to 70%)")
+
+    before = torch.load(trained_session / "policy.pt", map_location="cpu")["model_state_dict"]
+    after = torch.load(session / "policy.pt", map_location="cpu")["model_state_dict"]
+    assert all(torch.equal(before[k], after[k]) for k in before) and summary["grad_steps"] == trained["grad_steps"]
+    assert summary["buffer_frames_D_H"] == 0 and summary["success_episodes"] == 0 and summary["trainer_error"] is None
+    print(f"ok  nothing was learned: the network is identical to the one loaded ({summary['grad_steps']} steps)")
+
+    assert summary["inference_ms"]["queries"] >= 15 and rig.biggest_jump <= 15.0 + 1e-3
+    assert all(np.load(f)["human"].sum() == 0 for f in session.glob("ep_*.npz"))
+    print(f"ok  the network drove every try ({summary['inference_ms']['queries']} plans), with no tick of human control")
+
+    off_home = float(np.max(np.abs(rig.follower - START_Q)))
+    assert off_home < 2.0, off_home   # the fake servo trails its last goal by a little; the real one settles on it
+    print(f"ok  the arm glided home by itself after the last try ({off_home:.2f} deg from Home)")
+
+    m = json.loads((session / "manifest.json").read_text())
+    assert m["complete"] and m["results"]["evaluation_of"] == trained_session.name and m["results"]["tries"] == 4, m["results"]
+    assert m["layout"]["name"] == "dry_run_two_spots" and (session / "layout.json").exists()
+    print("ok  manifest names the session that was evaluated and keeps the layout")
+
+
 if __name__ == "__main__":
     summary, rig, session = run()
     print("\n--- checks ---")
     check(summary, rig, session)
+    print("live loop dry run passed\n")
+
+    layout_path = session.parent / "two_spots.json"
+    layout_path.write_text(json.dumps(EVAL_LAYOUT))
+    eval_summary, eval_rig, eval_session = run(
+        EVAL_SCRIPT, eval_from=session, layout_path=layout_path, tries_per_spot=2, time_limit_s=2.0, purpose="dry run eval",
+    )
+    print("\n--- evaluation checks ---")
+    check_evaluation(eval_summary, eval_rig, eval_session, summary, session)
     shutil.rmtree(session.parent, ignore_errors=True)
-    print("live loop dry run passed")
+    shutil.rmtree(eval_session.parent, ignore_errors=True)
+    print("evaluation dry run passed")
