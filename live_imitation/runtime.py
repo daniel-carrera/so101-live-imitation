@@ -16,11 +16,12 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from live_imitation.buffer import CachedPatchBuffer, EpisodeArchiver, EpisodeData
+from live_imitation.buffer import CachedPatchBuffer, EpisodeArchiver
 from live_imitation.cameras import DualCameraRig, discover_macos_cameras
 from live_imitation.model import CURVE_DIM, FrozenDINOv2Small
 from live_imitation.guide_window import GuideWindow
 from live_imitation.placement import Layout, SpotPlan
+from live_imitation.session_io import EpisodeRecorder, episode_record, session_summary
 from live_imitation.session_manifest import describe, finish_manifest, write_manifest
 from live_imitation.table_objects import EMPTY_TABLE_PICTURE, EpisodeTableLog
 from live_imitation.trainer import CooperativeMPSTrainer
@@ -78,14 +79,6 @@ def _rms_bar(rms: float, thresh: float, width: int = 10) -> str:
     chars = ["#" if i < filled else "." for i in range(width)]
     chars[marker] = "|"
     return "[" + "".join(chars) + "]"
-
-
-def _pct(values: list[float]) -> dict[str, float]:
-    if not values:
-        return {"min": 0.0, "median": 0.0, "p95": 0.0, "max": 0.0}
-    arr = np.asarray(values, dtype=np.float64)
-    p = np.percentile(arr, [0, 50, 95, 100])
-    return {k: round(float(v), 2) for k, v in zip(("min", "median", "p95", "max"), p)}
 
 
 def run_live_session(cfg: LiveSessionConfig) -> dict:
@@ -209,15 +202,7 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
     going_home_ramp: CosineSyncRamp | None = None
     going_home_t0 = 0.0
 
-    # Active episode recording lists
-    ep_imgs: list[np.ndarray] = []
-    ep_q: list[np.ndarray] = []
-    ep_a: list[np.ndarray] = []
-    ep_h: list[int] = []
-    ep_ts: list[float] = []
-    ep_loads: list[np.ndarray] = []
-    ep_currents: list[np.ndarray] = []
-    ep_plans: list[tuple[int, np.ndarray, int]] = []  # (tick row, raw (8,5,6) candidates, chosen index)
+    rec = EpisodeRecorder()  # the ticks of the episode being recorded
 
     # Telemetry
     episodes_meta: list[dict] = []
@@ -257,69 +242,31 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
         log_event(msg)
 
     def commit_episode(outcome_y: int) -> None:
-        nonlocal in_episode, ep_imgs, ep_q, ep_a, ep_h, ep_ts, ep_loads, ep_currents, ep_plans
+        nonlocal in_episode
         trainer.resume()
         rig.disable_leader_torque()
         sm.exit_to_auto()
         mic.disarm()
         in_episode = False
 
-        t_len = len(ep_q)
-        h1_cnt = int(sum(ep_h))
-        if t_len > 0:
-            q_arr = np.stack(ep_q, axis=0)
-            a_arr = np.stack(ep_a, axis=0)
-            load_arr = np.stack(ep_loads, axis=0)
-            curr_arr = np.stack(ep_currents, axis=0)
-            ep = EpisodeData(
-                episode_id=episode_id,
-                images=np.stack(ep_imgs, axis=0),
-                states=q_arr,
-                actions=a_arr,
-                human=np.asarray(ep_h, dtype=np.uint8),
-                outcome_y=outcome_y,
-                timestamps=np.asarray(ep_ts, dtype=np.float64),
-                loads_pct=load_arr,
-                currents_ma=curr_arr,
-                plan_ticks=np.asarray([p[0] for p in ep_plans], dtype=np.int32),
-                plan_chunks=(
-                    np.stack([p[1] for p in ep_plans], axis=0).astype(np.float32)
-                    if ep_plans
-                    else np.zeros((0, 8, 5, 6), dtype=np.float32)
-                ),
-                plan_choice=np.asarray([p[2] for p in ep_plans], dtype=np.int8),
-            )
+        ep = rec.finish(episode_id, outcome_y)
+        if ep is not None:
             archiver.submit(ep)
             if outcome_y == 1:
                 trainer.submit_episode(ep)
-            arm_track_max = float(np.max(np.abs(a_arr[:, :5] - q_arr[:, :5])))
-            arm_load_max = float(np.nanmax(np.abs(load_arr[:, :5]))) if np.isfinite(load_arr[:, :5]).any() else 0.0
-            arm_curr_max = float(np.nanmax(curr_arr[:, :5])) if np.isfinite(curr_arr[:, :5]).any() else 0.0
-            episodes_meta.append(
-                {
-                    "episode_id": episode_id,
-                    "outcome_y": outcome_y,
-                    "steps": t_len,
-                    "h1_steps": h1_cnt,
-                    "h1_fraction": round(h1_cnt / max(1, t_len), 3),
-                    "grad_steps_at_end": trainer.grad_steps,
-                    "buffer_frames": buffer.size,
-                    "arm_max_track_err_deg": round(arm_track_max, 2),
-                    "arm_max_load_pct": round(arm_load_max, 1),
-                    "arm_max_current_ma": round(arm_curr_max, 1),
-                }
-            )
+            meta = episode_record(ep, grad_steps=trainer.grad_steps, buffer_frames=buffer.size)
+            episodes_meta.append(meta)
             tag = "SUCCESS y=1 -> learner" if outcome_y == 1 else "FAIL y=0 -> archived"
             log_event(
-                f"Ep {episode_id} SAVED ({tag}, h1={h1_cnt}/{t_len}, max_load={arm_load_max:.0f}%, "
-                f"max_curr={arm_curr_max:.0f}mA, max_err={arm_track_max:.1f}°) — 'g'=Home, 'n'=next"
+                f"Ep {episode_id} SAVED ({tag}, h1={meta['h1_steps']}/{meta['steps']}, max_load={meta['arm_max_load_pct']:.0f}%, "
+                f"max_curr={meta['arm_max_current_ma']:.0f}mA, max_err={meta['arm_max_track_err_deg']:.1f}°) — 'g'=Home, 'n'=next"
             )
         else:
             log_event(f"Ep {episode_id} empty — press 'n' to start")
         if spot_plan is not None:
             log_event(f"Next spot: {spot_plan.episode_done().name} ('[' / ']' to pick another)")
 
-        ep_imgs, ep_q, ep_a, ep_h, ep_ts, ep_loads, ep_currents, ep_plans = [], [], [], [], [], [], [], []
+        rec.clear()
 
     try:
         with RawKeyboard() as kb:
@@ -385,7 +332,7 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
                             table_log.record(episode_id, cams.front.latest().raw_bgr, planned)  # measured on a background thread
                             if guide_win is not None:
                                 guide_win.pause()
-                            ep_imgs, ep_q, ep_a, ep_h, ep_ts, ep_loads, ep_currents, ep_plans = [], [], [], [], [], [], [], []
+                            rec.clear()
                             sm.exit_to_auto()
                             executor.clear_chunk()
                             log_event(
@@ -483,8 +430,8 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
                                 infer_latencies_ms.append(inf_ms)
                                 policy_lags_ms.append(lag_ms)
                                 executor.select_and_load(chunks_856, anchor=cmd_q)
-                                # Log the raw plan: this tick's row index is len(ep_q) (appended below).
-                                ep_plans.append((len(ep_q), chunks_856, executor.last_choice))
+                                # Log the raw plan against this tick's row (the tick is appended below).
+                                rec.add_plan(chunks_856, executor.last_choice)
                         else:
                             # Holding still safely while waiting for initial N=2 demos
                             hold_q = executor.last_cmd if executor.last_cmd is not None else follower_q
@@ -499,13 +446,7 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
                     # Passive STS3215 effort telemetry (Present_Load % + Present_Current mA, ~1 ms)
                     loads_pct, currents_ma = rig.read_follower_effort()
 
-                    ep_imgs.append(pair_u8)
-                    ep_q.append(follower_q)
-                    ep_a.append(cmd_q)
-                    ep_h.append(h_flag)
-                    ep_ts.append(t_start)
-                    ep_loads.append(loads_pct)
-                    ep_currents.append(currents_ma)
+                    rec.add(pair_u8, follower_q, cmd_q, h_flag, t_start, loads_pct, currents_ma)
 
                 t_work_ms = (time.perf_counter() - t_start) * 1000.0
                 loop_work_ms.append(t_work_ms)
@@ -544,11 +485,11 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
                         )
                     elif sm.mode == ControlMode.HUMAN:
                         v_mode = MODE_HUMAN
-                        v_banner = f"Ep {episode_id} HUMAN [h=1] RECORDING (t={len(ep_q)}) | 'w'=SUCCESS  'f'=FAIL  'DONE'=AUTO"
+                        v_banner = f"Ep {episode_id} HUMAN [h=1] RECORDING (t={len(rec)}) | 'w'=SUCCESS  'f'=FAIL  'DONE'=AUTO"
                     else:
                         v_mode = MODE_AUTO
                         if trainer.stats_locked:
-                            v_banner = f"Ep {episode_id} AUTO [LIVE POLICY] (t={len(ep_q)}) | SPACE=takeover  'w'=SUCCESS  'f'=FAIL"
+                            v_banner = f"Ep {episode_id} AUTO [LIVE POLICY] (t={len(rec)}) | SPACE=takeover  'w'=SUCCESS  'f'=FAIL"
                         else:
                             v_banner = f"Ep {episode_id} AUTO [HOLD demo {buffer.success_episodes}/{cfg.lock_after_episodes}] | SPACE=steer  'w'=SUCCESS"
                     viewer.publish(pair_u8, v_mode, v_banner, telemetry)
@@ -585,32 +526,12 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
         arm_state = rig.shutdown(release_torque=cfg.release_on_exit)
         print(f"\nShutdown complete: leader=torque-off, follower={arm_state}")
 
-    summary = {
-        "session_dir": str(session_dir),
-        "batch_size": cfg.batch_size,
-        "lr": cfg.lr,
-        "lock_after_episodes": cfg.lock_after_episodes,
-        "stats_locked": trainer.stats_locked,
-        "grad_steps": trainer.grad_steps,
-        "grad_steps_per_sec": round(trainer.grad_steps_per_sec, 2),
-        "train_step_ms_ema": round(trainer.train_step_ms_ema, 2) if trainer.train_step_ms_ema else None,
-        "weights_version": trainer.weights_version,
-        "final_loss_ema": round(trainer.loss_ema, 5) if trainer.loss_ema is not None else None,
-        "non_finite_skips": trainer.non_finite_skips,
-        "trainer_error": trainer.error,
-        "buffer_frames_D_H": buffer.size,
-        "success_episodes": buffer.success_episodes,
-        "archived_episodes": archiver.saved_count,
-        "archiver_errors": archiver.errors,
-        "mic_calibration": mic_cal_stats,
-        "loop_work_ms": {**_pct(loop_work_ms), "misses_ge_50ms": int(sum(x >= 50.0 for x in loop_work_ms))},
-        "inference_ms": {**_pct(infer_latencies_ms), "queries": len(infer_latencies_ms)},
-        "policy_lag_ms": _pct(policy_lags_ms),
-        "camera_max_age_ms": _pct(cam_ages_ms),
-        "max_step_cmd_deg": round(max_step_seen, 3),
-        "arm_shutdown_state": arm_state,
-        "episodes": episodes_meta,
-    }
+    summary = session_summary(
+        session_dir=session_dir, cfg=cfg, trainer=trainer, buffer=buffer, archiver=archiver,
+        mic_calibration=mic_cal_stats, loop_work_ms=loop_work_ms, infer_latencies_ms=infer_latencies_ms,
+        policy_lags_ms=policy_lags_ms, cam_ages_ms=cam_ages_ms, max_step_seen=max_step_seen,
+        arm_state=arm_state, episodes=episodes_meta,
+    )
     out_path = session_dir / "session_summary.json"
     out_path.write_text(json.dumps(summary, indent=2) + "\n")
     finish_manifest(session_dir, episodes=len(episodes_meta),
