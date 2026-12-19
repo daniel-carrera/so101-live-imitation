@@ -60,6 +60,7 @@ def _guide_main(shm_name: str, stop_evt, key_q, layout_path: str, reference_path
                 picture = render(finder, layout, frame_view.copy(), spot.name)
             elif not showing and was_showing and picture is not None:
                 picture = (picture * 0.45).astype(np.uint8)          # dim the last picture while an episode runs
+                cv2.rectangle(picture, (0, 0), (picture.shape[1], 52), (20, 20, 20), -1)
                 cv2.putText(picture, PAUSED_TEXT, (14, 36), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (230, 230, 230), 2, cv2.LINE_AA)
             was_showing = showing
             if picture is not None:
