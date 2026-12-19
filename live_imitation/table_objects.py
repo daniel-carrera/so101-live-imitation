@@ -257,9 +257,10 @@ class EpisodeTableLog:
         self._thread = threading.Thread(target=self._work, name="table-log", daemon=True)
         self._thread.start()
 
-    def record(self, episode_id: int, frame_bgr: np.ndarray) -> None:
+    def record(self, episode_id: int, frame_bgr: np.ndarray, planned: dict | None = None) -> None:
+        """`planned` is the spot the object was meant to be on, if a layout is in use; it is saved as given."""
         if self._finder is not None:
-            self._queue.put((episode_id, frame_bgr))
+            self._queue.put((episode_id, frame_bgr, planned))
 
     def close(self) -> None:
         self._queue.put(None)
@@ -270,16 +271,19 @@ class EpisodeTableLog:
             item = self._queue.get()
             if item is None:
                 return
-            episode_id, frame = item
+            episode_id, frame, planned = item
             try:
                 reading = self._finder.find(frame)
                 entry = {"episode_id": episode_id, **reading_as_dict(reading)}
+                if planned is not None:
+                    entry["planned"] = planned
                 with self.path.open("a") as handle:
                     handle.write(json.dumps(entry) + "\n")
                 self._picture_dir.mkdir(exist_ok=True)
                 cv2.imwrite(str(self._picture_dir / f"ep_{episode_id:04d}_start.jpg"), self._finder.draw(frame, reading))
                 where = ", ".join(f"{o.label} ({o.near_mm[0]:.0f}, {o.near_mm[1]:.0f})" for o in reading.objects)
-                self._say(f"Ep {episode_id} table: {where or 'no objects found'} mm")
+                spot = f" [planned {planned['name']}, {planned['role']}]" if planned else ""
+                self._say(f"Ep {episode_id} table: {where or 'no objects found'} mm{spot}")
             except Exception as err:  # noqa: BLE001 - a measurement must never stop the session
                 cause = str(err)
                 if cause not in self._said:

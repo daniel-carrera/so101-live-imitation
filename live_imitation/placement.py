@@ -46,6 +46,41 @@ class Layout:
         return next(s for s in self.spots if s.name == name)
 
 
+class SpotPlan:
+    """Which spot comes next. Practice spots come round in turn; any spot can be picked by hand for one episode."""
+
+    def __init__(self, layout: Layout) -> None:
+        self.layout = layout
+        self._practice = [i for i, s in enumerate(layout.spots) if s.role == "practice"] or list(range(len(layout.spots)))
+        self._turn = 0                       # whose turn it is among the practice spots
+        self._picked: int | None = None      # a spot picked by hand, used for one episode
+
+    @property
+    def number(self) -> int:
+        return self._picked if self._picked is not None else self._practice[self._turn]
+
+    @property
+    def spot(self) -> Spot:
+        return self.layout.spots[self.number]
+
+    def step(self, by: int) -> Spot:
+        """Pick the next (+1) or previous (-1) spot in the layout's own order, test spots included."""
+        number = (self.number + by) % len(self.layout.spots)
+        if number in self._practice:
+            self._turn, self._picked = self._practice.index(number), None
+        else:
+            self._picked = number
+        return self.spot
+
+    def episode_done(self) -> Spot:
+        """Move on. A hand-picked test spot does not use up a practice spot's turn."""
+        if self._picked is not None:
+            self._picked = None
+        else:
+            self._turn = (self._turn + 1) % len(self._practice)
+        return self.spot
+
+
 @dataclass(frozen=True)
 class Guidance:
     spot: Spot

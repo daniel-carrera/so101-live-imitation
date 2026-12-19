@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import cv2
 import numpy as np
 
-from live_imitation.placement import Layout, Spot, draw_guide, guide
+from live_imitation.placement import Layout, Spot, SpotPlan, draw_guide, guide
 from live_imitation.table_objects import TableError, TableFinder, colour_name, load_geometry
 
 PX_PER_MM = 2.0
@@ -147,6 +147,16 @@ def test_the_shipped_layout_loads_and_its_spots_are_apart() -> None:
     centres = np.array([s.centre_mm for s in layout.spots])
     gaps = np.linalg.norm(centres[:, None] - centres[None], axis=-1)[np.triu_indices(len(centres), 1)]
     assert gaps.min() >= layout.object_size_mm, gaps.min()
+
+
+def test_spot_plan_takes_practice_spots_in_turn_and_a_picked_test_spot_once() -> None:
+    spots = (Spot("P1", (0, 0), "practice"), Spot("T1", (50, 0), "test"), Spot("P2", (100, 0), "practice"))
+    plan = SpotPlan(Layout("t", "blue", 30.0, 5.0, spots))
+    assert plan.spot.name == "P1"
+    assert plan.episode_done().name == "P2" and plan.episode_done().name == "P1"   # test spot skipped, wraps round
+    assert plan.step(+1).name == "T1"                 # picked by hand
+    assert plan.episode_done().name == "P1"           # back to the practice spot whose turn it still is
+    assert plan.step(-1).name == "P2" and plan.episode_done().name == "P1"
 
 
 if __name__ == "__main__":
