@@ -16,6 +16,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from live_imitation.runtime import LiveSessionConfig, run_live_session
 
+DEFAULT_LAYOUT = Path(__file__).resolve().parents[1] / "config" / "layouts" / "cube_6_3.json"
+
 
 def main() -> None:
     p = argparse.ArgumentParser(description="Run local SO-101 Live Imitation on Apple M4 Max")
@@ -34,6 +36,8 @@ def main() -> None:
     p.add_argument("--release-on-exit", action="store_true", help="Disable follower torque on exit (SUPPORT ARM!)")
     p.add_argument("--front-cam", type=int, default=None, help="Override front camera index")
     p.add_argument("--wrist-cam", type=int, default=None, help="Override wrist camera index")
+    p.add_argument("--layout", type=Path, default=DEFAULT_LAYOUT, help="Placement layout for the guide window (default: six practice + three test spots)")
+    p.add_argument("--no-guide", action="store_true", help="Disable the placement guide window")
     args = p.parse_args()
 
     mic_dev = int(args.mic_device) if (args.mic_device and args.mic_device.isdigit()) else args.mic_device
@@ -50,6 +54,7 @@ def main() -> None:
         mic_device=mic_dev,
         no_mic=args.no_mic,
         show_view=not args.no_view,
+        layout_path=None if args.no_guide else args.layout,
         release_on_exit=args.release_on_exit,
         front_cam_idx=args.front_cam,
         wrist_cam_idx=args.wrist_cam,

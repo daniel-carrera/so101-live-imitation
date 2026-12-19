@@ -31,7 +31,9 @@ import torch
 from live_imitation.buffer import CachedPatchBuffer, EpisodeArchiver, EpisodeData
 from live_imitation.cameras import DualCameraRig, discover_macos_cameras
 from live_imitation.model import FrozenDINOv2Small, LivePolicy
-from live_imitation.table_objects import EpisodeTableLog
+from live_imitation.guide_window import GuideWindow
+from live_imitation.placement import Layout, SpotPlan
+from live_imitation.table_objects import EMPTY_TABLE_PICTURE, EpisodeTableLog
 from live_imitation.robot import (
     ChunkExecutor,
     ControlMode,
@@ -323,6 +325,7 @@ class LiveSessionConfig:
     mic_device: int | str | None = None
     no_mic: bool = False
     show_view: bool = True
+    layout_path: Path | None = None  # placement layout; None = no placement guide
     release_on_exit: bool = False
     front_cam_idx: int | None = None
     wrist_cam_idx: int | None = None
@@ -376,6 +379,16 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
         viewer.start()
         init_pair, _ = cams.get_pair()
         viewer.publish(init_pair, MODE_STANDBY, "Loading model & calibrating mic...")
+
+    # Placement guide: a second window showing where the object goes next (its own process, like the viewer).
+    spot_plan: SpotPlan | None = None
+    guide_win: GuideWindow | None = None
+    if cfg.layout_path is not None and EMPTY_TABLE_PICTURE.exists():
+        spot_plan = SpotPlan(Layout.load(cfg.layout_path))
+        guide_win = GuideWindow(cfg.layout_path, EMPTY_TABLE_PICTURE)
+        guide_win.start()
+    elif cfg.layout_path is not None:
+        print("Placement guide off: no empty-table picture (run: python scripts/table_check.py --set-empty)")
 
     # 2. Load FrozenDINOv2Small + pre-allocated fp16 replay slab + cooperative trainer.
     print("Loading FrozenDINOv2Small (pretrained) + pre-allocating fp16 patch buffer...")
@@ -553,6 +566,8 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
             )
         else:
             log_event(f"Ep {episode_id} empty — press 'n' to start")
+        if spot_plan is not None:
+            log_event(f"Next spot: {spot_plan.episode_done().name} ('[' / ']' to pick another)")
 
         ep_imgs, ep_q, ep_a, ep_h, ep_ts, ep_loads, ep_currents, ep_plans = [], [], [], [], [], [], [], []
 
@@ -570,6 +585,8 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
                 keys = kb.poll_keys()
                 if viewer is not None:
                     keys.extend(viewer.poll_keys())
+                if guide_win is not None:
+                    keys.extend(guide_win.poll_keys())
 
                 stop_now = False
                 for ch in keys:
@@ -610,7 +627,14 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
                             mic.disarm()
                             episode_id += 1
                             in_episode = True
-                            table_log.record(episode_id, cams.front.latest().raw_bgr)  # measured on a background thread
+                            planned = (
+                                {"name": spot_plan.spot.name, "role": spot_plan.spot.role, "centre_mm": list(spot_plan.spot.centre_mm)}
+                                if spot_plan is not None
+                                else None
+                            )
+                            table_log.record(episode_id, cams.front.latest().raw_bgr, planned)  # measured on a background thread
+                            if guide_win is not None:
+                                guide_win.pause()
                             ep_imgs, ep_q, ep_a, ep_h, ep_ts, ep_loads, ep_currents, ep_plans = [], [], [], [], [], [], [], []
                             sm.exit_to_auto()
                             executor.clear_chunk()
@@ -619,6 +643,8 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
                                 if trainer.stats_locked
                                 else f"Ep {episode_id} START (demo {buffer.success_episodes + 1}/{cfg.lock_after_episodes}: SPACE to steer)"
                             )
+                        elif ch in ("[", "]") and spot_plan is not None:
+                            log_event(f"Next spot: {spot_plan.step(+1 if ch == ']' else -1).name}")
                         elif ch in ("h", "H"):
                             home_q = follower_q.copy()
                             log_event("Saved current follower pose as Home (press 'g' in STANDBY to return)")
@@ -776,6 +802,8 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
                         else:
                             v_banner = f"Ep {episode_id} AUTO [HOLD demo {buffer.success_episodes}/{cfg.lock_after_episodes}] | SPACE=steer  'w'=SUCCESS"
                     viewer.publish(pair_u8, v_mode, v_banner, telemetry)
+                if guide_win is not None and not in_episode:
+                    guide_win.show(cams.front.latest().raw_bgr, spot_plan.number)
 
                 # Periodic 5s heartbeat in Terminal ONLY while actively training (never spams!)
                 if trainer.stats_locked and (t_start - last_train_log_ts) >= 5.0:
@@ -799,6 +827,8 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
         trainer.save_checkpoint(session_dir)
         archiver.close()
         table_log.close()
+        if guide_win is not None:
+            guide_win.close()
         if viewer is not None:
             viewer.close()
         cams.close()
