@@ -21,7 +21,7 @@ import shutil
 import sys
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
 
@@ -30,9 +30,10 @@ import torch
 
 from live_imitation.buffer import CachedPatchBuffer, EpisodeArchiver, EpisodeData
 from live_imitation.cameras import DualCameraRig, discover_macos_cameras
-from live_imitation.model import FrozenDINOv2Small, LivePolicy
+from live_imitation.model import CURVE_DIM, FrozenDINOv2Small, LivePolicy
 from live_imitation.guide_window import GuideWindow
 from live_imitation.placement import Layout, SpotPlan
+from live_imitation.session_manifest import describe, finish_manifest, write_manifest
 from live_imitation.table_objects import EMPTY_TABLE_PICTURE, EpisodeTableLog
 from live_imitation.robot import (
     ChunkExecutor,
@@ -41,6 +42,7 @@ from live_imitation.robot import (
     MicVoiceTrigger,
     RawKeyboard,
     RigConfig,
+    SEAM_DECAY,
     SO101Rig,
     TakeoverStateMachine,
 )
@@ -326,6 +328,8 @@ class LiveSessionConfig:
     no_mic: bool = False
     show_view: bool = True
     layout_path: Path | None = None  # placement layout; None = no placement guide
+    purpose: str = "unspecified"  # what this session is for, e.g. demos, baseline, eval (kept in the manifest)
+    note: str = ""
     release_on_exit: bool = False
     front_cam_idx: int | None = None
     wrist_cam_idx: int | None = None
@@ -353,6 +357,17 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
     ts_name = datetime.now().strftime("%Y%m%d_%H%M%S")
     session_dir = cfg.sessions_root / ts_name
     session_dir.mkdir(parents=True, exist_ok=True)
+
+    # What this session runs on: the commit, the layout, the table reference and every setting.
+    manifest = write_manifest(
+        session_dir, asdict(cfg), purpose=cfg.purpose, note=cfg.note,
+        layout_path=cfg.layout_path, reference_path=EMPTY_TABLE_PICTURE,
+        model={"encoder": "DINOv2 ViT-S/14, frozen", "picture_px": 140, "plan_numbers": CURVE_DIM,
+               "candidates": 8, "seam_decay": SEAM_DECAY.tolist()},
+    )
+    print(describe(manifest))
+    if manifest["git"].get("uncommitted"):
+        print("[WARN] Code has uncommitted changes; the difference is saved in uncommitted.diff")
 
     device = torch.device("mps" if torch.backends.mps.is_available() else "cpu")
     print(f"=== SO-101 LIVE IMITATION SESSION ({ts_name}) ===")
@@ -863,6 +878,8 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
     }
     out_path = session_dir / "session_summary.json"
     out_path.write_text(json.dumps(summary, indent=2) + "\n")
+    finish_manifest(session_dir, episodes=len(episodes_meta),
+                    successes=sum(e["outcome_y"] for e in episodes_meta), grad_steps=trainer.grad_steps)
     print("\n=== LIVE IMITATION SESSION SUMMARY ===")
     print(json.dumps(summary, indent=2))
     print(f"Saved checkpoint & summary to {session_dir}")

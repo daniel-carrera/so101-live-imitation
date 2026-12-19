@@ -55,7 +55,7 @@ def run() -> tuple[dict, FakeRig, Path]:
         for name, fake in patches.items():
             setattr(runtime, name, fake)
         cfg = runtime.LiveSessionConfig(
-            no_mic=True, show_view=False, layout_path=None, cam_warmup_s=0.0, sessions_root=session_root,
+            no_mic=True, show_view=False, purpose="dry run", layout_path=None, cam_warmup_s=0.0, sessions_root=session_root,
         )
         summary = runtime.run_live_session(cfg)
     finally:
@@ -106,11 +106,10 @@ def check(summary: dict, rig: FakeRig, session: Path) -> None:
     assert work["median"] < 25.0, work
     print(f"ok  shut down holding the arm; loop work {work['median']} ms median, {work['max']} ms max, {work['misses_ge_50ms']} ticks over 50 ms")
 
-    manifest = session / "manifest.json"
-    if manifest.exists():                      # written once the runtime records its manifest
-        m = json.loads(manifest.read_text())
-        assert m["complete"] is True and m["git"]["commit"] and m["settings"]["lock_after_episodes"] == 2, m
-        print(f"ok  manifest written and completed (code {m['git']['short']})")
+    m = json.loads((session / "manifest.json").read_text())
+    assert m["complete"] is True and m["git"]["commit"] and m["settings"]["lock_after_episodes"] == 2, m
+    assert m["purpose"] == "dry run" and m["results"] == {"episodes": 4, "successes": 3, "grad_steps": summary["grad_steps"]}, m
+    print(f"ok  manifest written and completed (code {m['git']['short']})")
 
 
 if __name__ == "__main__":

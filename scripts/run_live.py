@@ -38,6 +38,8 @@ def main() -> None:
     p.add_argument("--wrist-cam", type=int, default=None, help="Override wrist camera index")
     p.add_argument("--layout", type=Path, default=DEFAULT_LAYOUT, help="Placement layout for the guide window (default: six practice + three test spots)")
     p.add_argument("--no-guide", action="store_true", help="Disable the placement guide window")
+    p.add_argument("--purpose", default="unspecified", help="What this session is for, e.g. demos, baseline, eval (kept in the session's manifest)")
+    p.add_argument("--note", default="", help="A line about this session, kept in its manifest")
     args = p.parse_args()
 
     mic_dev = int(args.mic_device) if (args.mic_device and args.mic_device.isdigit()) else args.mic_device
@@ -55,6 +57,8 @@ def main() -> None:
         no_mic=args.no_mic,
         show_view=not args.no_view,
         layout_path=None if args.no_guide else args.layout,
+        purpose=args.purpose,
+        note=args.note,
         release_on_exit=args.release_on_exit,
         front_cam_idx=args.front_cam,
         wrist_cam_idx=args.wrist_cam,
