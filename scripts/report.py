@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Report on a live session and the evaluations made of it: the same numbers and graphs every time.
 
+Four panels: how much the person drove in each episode; success with no help as the network saw more
+episodes; a map of the table showing success at each starting spot; and how the tries ended.
+
     python scripts/report.py results/sessions/<live session>
 
 Writes <session>/report.png and <session>/report.json, and prints the headline numbers. Evaluations of the
@@ -22,8 +25,10 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
 from live_imitation.evaluation import IN_GOAL, NOT_SEEN, ON_TABLE, evaluated_name, read_tries, summarize  # noqa: E402
+from live_imitation.placement import Layout  # noqa: E402
 from live_imitation.report import effort_summary, evaluations_of, learning_curve, live_episodes  # noqa: E402
 from live_imitation.session_manifest import read_manifest  # noqa: E402
+from live_imitation.table_objects import load_geometry  # noqa: E402
 
 # Colours: one per thing, the same in every panel. Text is always ink, never a series colour.
 INK, INK2, GRID, AXIS = "#191919", "#666666", "#e7e7e7", "#c2c2c2"
@@ -106,24 +111,66 @@ def draw_curve(ax, curve: list[dict]) -> None:
     _pct_axis(ax)
 
 
-def draw_spots(ax, summary: dict | None, tries: list[dict], label: str) -> None:
-    title = f"Success by starting spot ({label})"
-    if not summary:
-        return _empty(ax, title, "no evaluation yet")
-    _style(ax, title, "tries that ended in the tray")
-    role_of = {t["spot"]: t["role"] for t in tries}
-    spots = sorted(summary["by_spot"], key=lambda s: (role_of[s] != "practice", s))
-    for i, spot in enumerate(spots):
-        c = summary["by_spot"][spot]
-        ax.bar(i, 100 * c["rate"], width=0.62, color=ROLE[role_of[spot]], edgecolor="white", linewidth=1)
-        ax.vlines(i, 100 * c["low"], 100 * c["high"], color=INK2, linewidth=1)
-        ax.text(i + 0.36, 100 * c["rate"] + 2, f"{c['successes']}/{c['tries']}", ha="left", fontsize=8, color=INK)
-    ax.set_xticks(range(len(spots)), spots)
-    ax.set_xlim(-0.6, len(spots) - 0.1)
-    ax.set_xlabel("thin lines: plausible range", fontsize=9, color=INK2)
-    _pct_axis(ax)
-    ax.legend([plt.Rectangle((0, 0), 1, 1, color=ROLE[r]) for r in ("practice", "test")], ["practice spots", "test-only spots"],
-              fontsize=8, frameon=False, loc="lower left", bbox_to_anchor=(-0.01, 1.0), ncol=2, labelcolor=INK2)
+RATE_RAMP = ["#cce3fd", "#9dc8f7", "#6aabf1", "#338ced", "#1b64be", "#0e3d7e"]   # one hue, light to dark: 0% to 100%
+
+
+def draw_map(ax, summary: dict | None, tries: list[dict], label: str, layout: Layout | None) -> None:
+    """The table from above, as the overhead camera and the placement guide show it: the arm is at the bottom."""
+    title = f"Where it succeeded ({label})"
+    if not summary or layout is None:
+        return _empty(ax, title, "no evaluation yet" if not summary else "the layout used is not recorded")
+    _style(ax, title)
+    ax.grid(False)
+    grid = load_geometry()["grid"]
+    cell, cols, rows = grid["cell_mm"], grid["cols"], grid["rows"]
+    for i in range(cols + 1):
+        ax.plot([i * cell] * 2, [0, rows * cell], color=GRID, linewidth=1, zorder=1)
+    for j in range(rows + 1):
+        ax.plot([0, cols * cell], [j * cell] * 2, color=GRID, linewidth=1, zorder=1)
+    for i in range(cols):
+        ax.text((i + 0.5) * cell, -9, "ABCDEFGH"[i], ha="center", va="center", fontsize=8, color=INK2)
+    for j in range(rows):
+        ax.text(-9, (j + 0.5) * cell, str(j + 1), ha="center", va="center", fontsize=8, color=INK2)
+
+    for goal in layout.goals:
+        (gx, gy), (gw, gh) = goal.centre_mm, goal.size_mm
+        ax.add_patch(plt.Rectangle((gx - gw / 2, gy - gh / 2), gw, gh, facecolor="#f4f4f4", edgecolor=INK2, linewidth=1.2, zorder=2))
+        ax.text(gx, gy, goal.name, ha="center", va="center", fontsize=9, color=INK2, zorder=3)
+
+    half = cell / 2 - 3
+    for spot in layout.spots:
+        c = summary["by_spot"].get(spot.name)
+        x, y = spot.centre_mm
+        if c is None:      # in the layout but not tried
+            ax.add_patch(plt.Rectangle((x - half, y - half), 2 * half, 2 * half, facecolor="none", edgecolor=AXIS, linewidth=1, linestyle=":", zorder=2))
+            ax.text(x, y, spot.name, ha="center", va="center", fontsize=8, color=INK2, zorder=4)
+            continue
+        step = int(round(c["rate"] * (len(RATE_RAMP) - 1)))
+        test = spot.role == "test"
+        ax.add_patch(plt.Rectangle((x - half, y - half), 2 * half, 2 * half, facecolor=RATE_RAMP[step], zorder=2,
+                                   edgecolor=ROLE["test"] if test else "white", linewidth=2.5 if test else 1))
+        ink = "#ffffff" if step >= 3 else INK
+        ax.text(x, y - 9, f"{c['successes']}/{c['tries']}", ha="center", va="center", fontsize=11, color=ink, zorder=5)
+        ax.text(x - half + 3, y + half - 3, spot.name, ha="left", va="top", fontsize=7, color=ink, zorder=5)
+
+    left = [t["verdict"]["measured"]["object_mm"] for t in tries
+            if t["verdict"]["where"] == ON_TABLE and t["verdict"]["measured"].get("object_mm")]
+    if left:
+        ax.scatter([p[0] for p in left], [p[1] for p in left], s=42, color="#f2a600", edgecolor="white", linewidth=1.5, zorder=6)
+
+    ax.text(55, -34, "arm", ha="center", va="center", fontsize=8, color=INK2)
+    ax.plot([-20, 130], [-24, -24], color=AXIS, linewidth=1)
+    ax.set_xlim(-20, cols * cell + 20)
+    ax.set_ylim(-42, rows * cell + 4)
+    ax.set_aspect("equal")
+    ax.set_anchor("W")
+    ax.set_xticks([]), ax.set_yticks([])
+    ax.spines["bottom"].set_visible(False)
+    handles = [plt.Rectangle((0, 0), 1, 1, color=RATE_RAMP[0]), plt.Rectangle((0, 0), 1, 1, color=RATE_RAMP[-1]),
+               plt.Rectangle((0, 0), 1, 1, facecolor="white", edgecolor=ROLE["test"], linewidth=2),
+               plt.Line2D([], [], marker="o", linestyle="", color="#f2a600", markeredgecolor="white", markersize=7)]
+    ax.legend(handles, ["no tries succeeded", "all succeeded", "test-only spot", "where a failed try left the cube"], fontsize=8,
+              frameon=False, loc="center left", bbox_to_anchor=(1.02, 0.5), ncol=1, labelcolor=INK2, labelspacing=1.0)
 
 
 def draw_endings(ax, tries: list[dict], label: str) -> None:
@@ -188,7 +235,11 @@ def build(session: Path, sessions_root: Path | None = None) -> dict:
                  f"layout: {(manifest.get('layout') or {}).get('name') or 'not recorded'}", x=0.04, ha="left", fontsize=10, color=INK2)
     draw_effort(axes[0, 0], rows, demos) if not is_evaluation else _empty(axes[0, 0], "Share of each episode driven by the person", "this is an evaluation: the person never drives")
     draw_curve(axes[0, 1], curve) if not is_evaluation else _empty(axes[0, 1], "Success as the network sees more episodes", "report the live session to see its curve")
-    draw_spots(axes[1, 0], final_summary, final_tries, final_label)
+    # The layout as the evaluation used it (its session keeps a copy), else the live session's own copy.
+    root = Path(sessions_root) if sessions_root else session.parent
+    copies = [root / e["session"] / "layout.json" for e in finals] + [session / "layout.json"]
+    layout = next((Layout.load(c) for c in copies if c.exists()), None)
+    draw_map(axes[1, 0], final_summary, final_tries, final_label, layout)
     draw_endings(axes[1, 1], final_tries, final_label)
     fig.tight_layout(rect=(0.02, 0.02, 0.98, 0.95), h_pad=3, w_pad=3)
     fig.savefig(session / "report.png", dpi=130)

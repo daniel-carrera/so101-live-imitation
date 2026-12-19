@@ -17,6 +17,7 @@ from live_imitation.report import effort_summary, evaluations_of, human_effort, 
 from live_imitation.session_manifest import write_manifest
 
 SPOTS = [("A2", "practice"), ("A3", "practice"), ("B1", "practice"), ("A1", "test")]
+LAYOUT_FILE = Path(__file__).resolve().parents[1] / "config" / "layouts" / "cube_6_3.json"
 
 
 def test_human_effort_counts_seconds_and_separate_takeovers():
@@ -44,14 +45,15 @@ def _live_session(root: Path) -> Path:
 
 def _evaluation(root: Path, name: str, source: Path, wins: dict[str, int], tries_per_spot: int = 2) -> None:
     session = root / name
-    write_manifest(session, {"eval_from": source}, purpose="eval")
+    write_manifest(session, {"eval_from": source}, purpose="eval", layout_path=LAYOUT_FILE)
     log, i = EvalLog(session), 0
     for spot, role in SPOTS:
         for k in range(tries_per_spot):
             i += 1
             ok = k < wins.get(spot, 0)
             verdict = Verdict(IN_GOAL, True, {"to_goal_mm": 0.0}) if ok else (
-                Verdict(ON_TABLE, False, {"to_goal_mm": 80.0, "moved_mm": 3.0}) if k % 2 else Verdict(NOT_SEEN, False))
+                Verdict(ON_TABLE, False, {"object_mm": [70.0 + 10 * i, 60.0], "to_goal_mm": 80.0, "moved_mm": 3.0}) if k % 2
+                else Verdict(NOT_SEEN, False))
             log.add(Try(i, i, spot, role, "time_limit", 30.0, verdict, None))
 
 
