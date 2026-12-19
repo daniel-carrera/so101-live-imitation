@@ -159,6 +159,20 @@ def test_spot_plan_takes_practice_spots_in_turn_and_a_picked_test_spot_once() ->
     assert plan.step(-1).name == "P2" and plan.episode_done().name == "P1"
 
 
+def test_guide_window_pictures_are_all_one_size() -> None:
+    from live_imitation.guide_window import PICTURE_SIZE, render
+
+    layout = Layout("t", "blue", 30.0, 5.0, (Spot("X", (100.0, 100.0), "practice"),))
+    finder = TableFinder()
+    empty = _camera_view(_flat_table([]))
+    finder.set_reference(empty)
+    rng = np.random.default_rng(0)
+    frames = [np.clip(empty.astype(np.int16) + rng.normal(0, 3, empty.shape), 0, 255).astype(np.uint8) for _ in range(6)]
+    frames.append(cv2.flip(empty, 1))                         # tags unreadable: the "cannot measure" picture
+    shapes = {render(finder, layout, frame, "X").shape for frame in frames}
+    assert shapes == {(PICTURE_SIZE[1], PICTURE_SIZE[0], 3)}, shapes
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

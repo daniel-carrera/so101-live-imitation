@@ -19,8 +19,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import cv2
+import numpy as np
 
 from live_imitation.cameras import CameraStream, discover_macos_cameras
+from live_imitation.guide_window import PICTURE_SIZE
 from live_imitation.placement import Layout, draw_guide, guide
 from live_imitation.table_objects import EMPTY_TABLE_PICTURE, TableError, TableFinder
 
@@ -64,7 +66,10 @@ def main() -> int:
                 try:
                     guidance = guide(layout, spot, finder.find(packet.raw_bgr))
                     steady = steady + 1 if guidance.on_target else 0
-                    picture = draw_guide(packet.raw_bgr, finder, layout, guidance)
+                    drawn = draw_guide(packet.raw_bgr, finder, layout, guidance)
+                    picture = np.full((PICTURE_SIZE[1], PICTURE_SIZE[0], 3), 40, dtype=np.uint8)   # fixed size: no resizing window
+                    h = min(drawn.shape[0], PICTURE_SIZE[1])
+                    picture[:h] = drawn[:h]
                     if steady >= STEADY_FRAMES:
                         cv2.putText(picture, "PLACED", (picture.shape[1] - 190, 36), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (80, 200, 80), 3, cv2.LINE_AA)
                 except TableError as err:   # a hand over a tag, usually: keep the last picture and say why

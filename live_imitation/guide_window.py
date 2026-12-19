@@ -18,6 +18,7 @@ FRAME_SHAPE = (480, 640, 3)
 FRAME_NBYTES = int(np.prod(FRAME_SHAPE))
 HEADER_NBYTES = 8                      # frame counter (4 bytes), spot number (1), showing (1), spare (2)
 TOTAL_NBYTES = FRAME_NBYTES + HEADER_NBYTES
+PICTURE_SIZE = (1280, 720)             # every picture shown is exactly this size, so the window never resizes
 PAUSED_TEXT = "Episode running: the guide is paused"
 
 
@@ -29,12 +30,18 @@ def render(finder, layout, frame_bgr: np.ndarray, spot_name: str) -> np.ndarray:
     from live_imitation.table_objects import TableError
 
     try:
-        return draw_guide(frame_bgr, finder, layout, guide(layout, layout.spot(spot_name), finder.find(frame_bgr)))
+        picture = draw_guide(frame_bgr, finder, layout, guide(layout, layout.spot(spot_name), finder.find(frame_bgr)))
     except TableError as err:
-        picture = cv2.resize(frame_bgr, (1280, 960), interpolation=cv2.INTER_LINEAR)
-        cv2.rectangle(picture, (0, 0), (1280, 52), (40, 40, 40), -1)
-        cv2.putText(picture, f"cannot measure: {str(err)[:70]}", (14, 36), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (60, 60, 255), 2, cv2.LINE_AA)
-        return picture
+        picture = cv2.resize(frame_bgr, (960, 720), interpolation=cv2.INTER_LINEAR)
+        cv2.rectangle(picture, (0, 0), (960, 52), (40, 40, 40), -1)
+        cv2.putText(picture, f"cannot measure: {str(err)[:55]}", (14, 36), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (60, 60, 255), 2, cv2.LINE_AA)
+    # The crop follows the tags, whose detected corners move by a fraction of a pixel between frames, so the
+    # drawn picture's height changes by a few pixels. Put it on a canvas of one fixed size.
+    width, height = PICTURE_SIZE
+    canvas = np.full((height, width, 3), 40, dtype=np.uint8)
+    h, w = min(picture.shape[0], height), min(picture.shape[1], width)
+    canvas[:h, :w] = picture[:h, :w]
+    return canvas
 
 
 def _guide_main(shm_name: str, stop_evt, key_q, layout_path: str, reference_path: str, title: str, headless_out: str | None) -> None:
