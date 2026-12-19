@@ -13,7 +13,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 from live_imitation.evaluation import IN_GOAL, NOT_SEEN, ON_TABLE, EvalLog, Try, Verdict
-from live_imitation.report import effort_summary, evaluations_of, human_effort, learning_curve, live_episodes
+from live_imitation.report import (
+    DROPPED, IN_TRAY, LEFT_ON_TABLE, MISSED, NEVER_GRASPED, NEVER_LET_GO, OTHER, effort_summary, ending, evaluations_of,
+    human_effort, learning_curve, live_episodes,
+)
 from live_imitation.session_manifest import write_manifest
 
 SPOTS = [("A2", "practice"), ("A3", "practice"), ("B1", "practice"), ("A1", "test")]
@@ -43,6 +46,17 @@ def _live_session(root: Path) -> Path:
     return session
 
 
+def _gripper(kind: str) -> dict:
+    """An episode file's gripper columns: 3 s open, then a 4 s hold that is released, kept, or never happens."""
+    q = np.full((200, 6), 55.0, dtype=np.float32)
+    a, load = q.copy(), np.full((200, 6), 3.0, dtype=np.float32)
+    if kind != "none":
+        q[60:140, 5], a[60:140, 5], load[60:140, 5] = 14.6, 2.0, 25.0
+        if kind == "kept":
+            q[140:, 5], a[140:, 5], load[140:, 5] = 14.6, 2.0, 25.0
+    return {"states": q, "actions": a, "loads_pct": load}
+
+
 def _evaluation(root: Path, name: str, source: Path, wins: dict[str, int], tries_per_spot: int = 2) -> None:
     session = root / name
     write_manifest(session, {"eval_from": source}, purpose="eval", layout_path=LAYOUT_FILE)
@@ -55,6 +69,19 @@ def _evaluation(root: Path, name: str, source: Path, wins: dict[str, int], tries
                 Verdict(ON_TABLE, False, {"object_mm": [70.0 + 10 * i, 60.0], "to_goal_mm": 80.0, "moved_mm": 3.0}) if k % 2
                 else Verdict(NOT_SEEN, False))
             log.add(Try(i, i, spot, role, "time_limit", 30.0, verdict, None))
+            np.savez(session / f"ep_{i:04d}_y0.npz", human=np.zeros(200, np.uint8),
+                     **_gripper("released" if ok else "none" if k % 2 else "kept"))
+
+
+def test_ending_combines_the_camera_and_the_gripper():
+    assert ending("in_goal", "time_limit", "released") == IN_TRAY
+    assert ending("on_table", "time_limit", "released") == MISSED
+    assert ending("on_table", "time_limit", "lost") == DROPPED
+    assert ending("on_table", "key_f", "no_grasp") == NEVER_GRASPED
+    assert ending("not_seen", "time_limit", "held_at_end") == NEVER_LET_GO
+    assert ending("on_table", "time_limit", None) == LEFT_ON_TABLE              # an old episode with no gripper recording
+    assert ending("not_seen", "time_limit", "no_grasp") == OTHER                # gone, and never held: knocked out of view
+    assert ending("in_goal", "stopped", "released") == OTHER and ending("not_judged", "time_limit", "released") == OTHER
 
 
 def test_live_episodes_and_effort_summary():
@@ -87,6 +114,9 @@ def test_evaluations_are_found_and_ordered_into_a_curve():
         _evaluation(root, "20260102_000002", root / "some_other_session", {"A2": 2, "A1": 2})            # not of this session
         found = evaluations_of(live)
         assert [(e["session"], e["after_episode"]) for e in found] == [("20260102_000001", 5), ("20260102_000003", None)]
+        final = found[1]["tries"]
+        assert [t["ending"] for t in final] == [IN_TRAY, IN_TRAY, IN_TRAY, IN_TRAY, IN_TRAY, NEVER_GRASPED, IN_TRAY, NEVER_GRASPED]
+        assert [t["ending"] for t in found[0]["tries"]][:4] == [IN_TRAY, NEVER_GRASPED, NEVER_LET_GO, NEVER_GRASPED]
         curve = learning_curve(found, final_episode=6)
         assert [p["after_episode"] for p in curve] == [5, 6]
         assert (curve[0]["practice"]["successes"], curve[0]["practice"]["tries"], curve[0]["test"]["successes"]) == (1, 6, 0)
@@ -107,8 +137,10 @@ def test_the_report_is_drawn_for_a_live_session_and_for_an_evaluation_alone():
         assert (live / "report.png").stat().st_size > 20_000 and json.loads((live / "report.json").read_text())["purpose"] == "baseline"
         assert out["human_effort"]["correction_seconds"] == 12.5 and len(out["learning_curve"]) == 2
         assert out["final_evaluation"]["all"]["successes"] == 6 and out["final_evaluation"]["ended"] == {IN_GOAL: 6, ON_TABLE: 2}
+        assert out["final_endings"] == {IN_TRAY: 6, NEVER_GRASPED: 2} and out["final_tries"][0]["grasp_stage"] == "released"
         alone = report_script.build(root / "20260102_000001")
         assert alone["human_effort"] is None and alone["final_evaluation"]["all"]["tries"] == 8
+        assert alone["final_endings"] == {IN_TRAY: 1, NEVER_GRASPED: 4, NEVER_LET_GO: 3}
         empty = root / "20260103_000000"                                       # a session with nothing in it still reports
         empty.mkdir()
         assert report_script.build(empty)["final_evaluation"] is None and (empty / "report.png").exists()

@@ -11,7 +11,8 @@ from pathlib import Path
 
 import numpy as np
 
-from live_imitation.evaluation import read_tries, summarize
+from live_imitation.evaluation import IN_GOAL, NOT_SEEN, ON_TABLE, read_tries, summarize
+from live_imitation.grasp import HELD_AT_END, LOST, NO_GRASP, RELEASED, episode_grasp
 from live_imitation.session_manifest import read_manifest
 
 
@@ -27,6 +28,42 @@ def human_effort(human: np.ndarray, hz: float = 20.0) -> dict:
         "takeovers": int(len(starts)),
         "takeover_seconds": [round(float(e - s) / hz, 2) for s, e in zip(starts, ends)],
     }
+
+
+# How a try ended, combining what the camera saw afterwards with what the gripper felt during it.
+IN_TRAY, MISSED, DROPPED, NEVER_GRASPED, NEVER_LET_GO, LEFT_ON_TABLE, OTHER = (
+    "in the tray", "released outside the tray", "dropped", "never grasped", "never let go",
+    "left on the table (gripper not recorded)", "stopped, out of view or not judged",
+)
+ENDINGS = (IN_TRAY, MISSED, DROPPED, NEVER_GRASPED, NEVER_LET_GO, LEFT_ON_TABLE, OTHER)
+
+
+def ending(where: str, ended_by: str, stage: str | None) -> str:
+    """One plain label for a try. `stage` is the gripper's story (grasp.grasp_stage), or None if it was not recorded."""
+    if ended_by == "stopped":
+        return OTHER
+    if where == IN_GOAL:
+        return IN_TRAY
+    if stage == HELD_AT_END and where in (NOT_SEEN, ON_TABLE):
+        return NEVER_LET_GO if where == NOT_SEEN else OTHER   # held, yet the camera saw it on the table: contradictory
+    if where == ON_TABLE:
+        return {RELEASED: MISSED, LOST: DROPPED, NO_GRASP: NEVER_GRASPED}.get(stage, LEFT_ON_TABLE)
+    return OTHER
+
+
+def with_endings(session_dir: Path, tries: list[dict]) -> list[dict]:
+    """The tries of one evaluation session, each with its grasp stage and its ending."""
+    session_dir, out = Path(session_dir), []
+    for t in tries:
+        files = sorted(session_dir.glob(f"ep_{t['episode_id']:04d}_y*.npz"))
+        grasp = episode_grasp(files[0]) if files else {"stage": None, "holds": []}
+        out.append({**t, "grasp_stage": grasp["stage"], "holds": grasp["holds"],
+                    "ending": ending(t["verdict"]["where"], t["ended_by"], grasp["stage"])})
+    return out
+
+
+def count_endings(tries: list[dict]) -> dict[str, int]:
+    return {name: n for name in ENDINGS if (n := sum(t.get("ending") == name for t in tries))}
 
 
 def _planned_spots(session_dir: Path) -> dict[int, dict]:
@@ -49,9 +86,12 @@ def live_episodes(session_dir: Path, hz: float = 20.0) -> list[dict]:
         episode_id = int(m.group(1))
         with np.load(path) as z:
             effort = human_effort(z["human"], hz)      # only this array is read, not the pictures
+            has_gripper = "loads_pct" in z.files
+        grasp = episode_grasp(path) if has_gripper else {"stage": None, "holds": []}
         planned = spots.get(episode_id) or {}
         rows.append({"episode_id": episode_id, "outcome_y": int(m.group(2)), "spot": planned.get("name"),
-                     "role": planned.get("role"), **effort})
+                     "role": planned.get("role"), **effort, "grasps": len(grasp["holds"]), "grasp_stage": grasp["stage"],
+                     "grasps_lost": sum(h["ended"] == LOST for h in grasp["holds"])})
     return rows
 
 
@@ -81,6 +121,7 @@ def effort_summary(rows: list[dict], demonstrations: int = 2) -> dict:
         "human_share_live": round(correction / max(1e-9, sum(r["seconds"] for r in live)), 3) if live else None,
         "takeovers": len(lengths),
         "takeover_seconds_median": round(float(np.median(lengths)), 1) if lengths else None,
+        "grasps_lost": sum(r.get("grasps_lost", 0) for r in live),      # the cube slipped out of the gripper
         "episodes_without_takeover": sum(r["takeovers"] == 0 for r in live),
     }
 
@@ -106,7 +147,7 @@ def evaluations_of(live_session: Path, sessions_root: Path | None = None) -> lis
             after = int(source.name.split("_")[1])
         else:
             continue
-        tries = read_tries(session)
+        tries = with_endings(session, read_tries(session))
         if tries:
             found.append({"session": session.name, "after_episode": after, "tries": tries, "summary": summarize(tries),
                           "code": ((manifest.get("git") or {}).get("short")), "layout": (manifest.get("layout") or {}).get("name")})

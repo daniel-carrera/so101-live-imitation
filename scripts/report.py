@@ -24,9 +24,12 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
-from live_imitation.evaluation import IN_GOAL, NOT_SEEN, ON_TABLE, evaluated_name, read_tries, summarize  # noqa: E402
+from live_imitation.evaluation import ON_TABLE, evaluated_name, read_tries, summarize  # noqa: E402
 from live_imitation.placement import Layout  # noqa: E402
-from live_imitation.report import effort_summary, evaluations_of, learning_curve, live_episodes  # noqa: E402
+from live_imitation.report import (  # noqa: E402
+    DROPPED, IN_TRAY, LEFT_ON_TABLE, MISSED, NEVER_GRASPED, NEVER_LET_GO, OTHER, count_endings, effort_summary, evaluations_of,
+    learning_curve, live_episodes, with_endings,
+)
 from live_imitation.session_manifest import read_manifest  # noqa: E402
 from live_imitation.table_objects import load_geometry  # noqa: E402
 
@@ -34,8 +37,8 @@ from live_imitation.table_objects import load_geometry  # noqa: E402
 INK, INK2, GRID, AXIS = "#191919", "#666666", "#e7e7e7", "#c2c2c2"
 ROLE = {"practice": "#257de0", "test": "#f47230", None: "#9c9c9c"}
 DEMO = "#9dc8f7"   # a demonstration episode: the same blue, lighter
-ENDED = [(IN_GOAL, "in the tray", "#00b894"), (ON_TABLE, "left on the table", "#f2a600"),
-         (NOT_SEEN, "not seen (still held, or off the table)", "#ee7fac"), ("other", "stopped or not judged", "#c2c2c2")]
+ENDED = [(IN_TRAY, "#00b894"), (MISSED, "#f2a600"), (DROPPED, "#6a4ce2"), (NEVER_LET_GO, "#ee7fac"),
+         (NEVER_GRASPED, "#9c9c9c"), (LEFT_ON_TABLE, "#c2c2c2"), (OTHER, "#e7e7e7")]
 
 
 def _style(ax, title: str, ylabel: str = "") -> None:
@@ -183,20 +186,20 @@ def draw_endings(ax, tries: list[dict], label: str) -> None:
     for row, role in enumerate(roles):
         mine = [t for t in tries if t["role"] == role]
         left = 0
-        for key, _, colour in ENDED:
-            known = {k for k, _, _ in ENDED[:3]}
-            n = sum((t["verdict"]["where"] == key and t["ended_by"] != "stopped") if key != "other"
-                    else (t["verdict"]["where"] not in known or t["ended_by"] == "stopped") for t in mine)
+        for name, colour in ENDED:
+            n = sum(t["ending"] == name for t in mine)
             if n:
                 ax.barh(row, n, left=left, height=0.5, color=colour, edgecolor="white", linewidth=2)
-                ax.text(left + n / 2, row, str(n), ha="center", va="center", fontsize=9, color=INK)
+                ax.text(left + n / 2, row, str(n), ha="center", va="center", fontsize=9, color="#ffffff" if name == DROPPED else INK)
                 left += n
     ax.set_yticks(range(len(roles)), [f"{r} spots" for r in roles])
     ax.set_ylim(len(roles) - 0.4, -0.6)
+    ax.set_xlabel("tries; grasps are read from the gripper's position and load", fontsize=8, color=INK2, loc="left")
     ax.spines["bottom"].set_visible(False)
     ax.set_xticks([])
-    ax.legend([plt.Rectangle((0, 0), 1, 1, color=c) for _, _, c in ENDED], [name for _, name, _ in ENDED], fontsize=8,
-              frameon=False, loc="upper left", bbox_to_anchor=(0.0, -0.08), ncol=2, labelcolor=INK2)
+    present = [(name, c) for name, c in ENDED if any(t["ending"] == name for t in tries)]
+    ax.legend([plt.Rectangle((0, 0), 1, 1, color=c) for _, c in present], [name for name, _ in present], fontsize=8,
+              frameon=False, loc="upper left", bbox_to_anchor=(0.0, -0.14), ncol=2, labelcolor=INK2)
     left_on_table = [t["verdict"]["measured"] for t in tries if t["verdict"]["where"] == ON_TABLE and t["verdict"]["measured"]]
     if left_on_table:
         untouched = sum(m.get("moved_mm", 99) < 10 for m in left_on_table)
@@ -213,7 +216,7 @@ def build(session: Path, sessions_root: Path | None = None) -> dict:
 
     if is_evaluation:
         rows, effort = [], None
-        tries = read_tries(session)
+        tries = with_endings(session, read_tries(session))
         evaluations = [{"session": session.name, "after_episode": None, "tries": tries, "summary": summarize(tries)}] if tries else []
         curve, final_label = [], f"of {evaluated_name(manifest['settings']['eval_from'])}"
     else:
@@ -247,7 +250,8 @@ def build(session: Path, sessions_root: Path | None = None) -> dict:
 
     report = {
         "session": session.name, "purpose": manifest.get("purpose"), "code": code, "human_effort": effort, "episodes": rows,
-        "learning_curve": curve, "final_evaluation": final_summary,
+        "learning_curve": curve, "final_evaluation": final_summary, "final_endings": count_endings(final_tries),
+        "final_tries": [{k: t[k] for k in ("index", "spot", "role", "ended_by", "seconds", "success", "ending", "grasp_stage", "holds")} | {"verdict": t["verdict"]} for t in final_tries],
         "evaluations": [{k: e[k] for k in ("session", "after_episode", "summary")} for e in evaluations],
     }
     (session / "report.json").write_text(json.dumps(report, indent=2) + "\n")
@@ -272,7 +276,11 @@ def main() -> None:
         print(f"  After {point['after_episode']} episodes, no help: {', '.join(parts)}")
     f = report["final_evaluation"]
     if f and not report["learning_curve"]:
-        print(f"  Evaluation: {f['all']['successes']}/{f['all']['tries']} (plausible range {f['all']['low']:.0%} to {f['all']['high']:.0%}); ended: {f['ended']}")
+        print(f"  Evaluation: {f['all']['successes']}/{f['all']['tries']} (plausible range {f['all']['low']:.0%} to {f['all']['high']:.0%})")
+    if report["final_endings"]:
+        print("  How the tries ended: " + ", ".join(f"{n} {name}" for name, n in report["final_endings"].items()))
+    if e and e.get("grasps_lost"):
+        print(f"  Grasps lost during the live episodes (the cube slipped out of the gripper): {e['grasps_lost']}")
     print(f"  Graphs: {args.session.resolve() / 'report.png'}")
 
 
