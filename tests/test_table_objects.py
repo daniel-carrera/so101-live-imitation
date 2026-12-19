@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import cv2
 import numpy as np
 
+from live_imitation.placement import Layout, Spot, draw_guide, guide
 from live_imitation.table_objects import TableError, TableFinder, colour_name, load_geometry
 
 PX_PER_MM = 2.0
@@ -115,6 +116,37 @@ def test_colour_names() -> None:
     assert colour_name((176, 43, 45)) == "red"
     assert colour_name((25, 117, 169)) == "blue"
     assert colour_name((51, 56, 62)) == "black"
+
+
+def test_guide_says_how_far_to_move_and_when_the_object_is_on_target() -> None:
+    layout = Layout("t", "blue", 30.0, 5.0, (Spot("X", (100.0, 100.0), "practice"), Spot("Y", (60.0, 120.0), "test")))
+    finder = TableFinder()
+    finder.set_reference(_camera_view(_flat_table([])))
+    # a 30 mm blue square centred at (60, 120), and a larger blue thing (a hand) elsewhere: the small one is the object
+    frame = _camera_view(_flat_table([((60.0, 120.0), 30.0, (200, 80, 40)), ((250.0, 250.0), 80.0, (200, 80, 40))]))
+    reading = finder.find(frame)
+
+    off = guide(layout, layout.spot("X"), reading)
+    assert not off.on_target
+    assert abs(off.right_mm - 40.0) < 3.0 and abs(off.away_mm + 20.0) < 3.0, (off.right_mm, off.away_mm)
+    assert "right" in off.text() and "toward the arm" in off.text(), off.text()
+
+    on = guide(layout, layout.spot("Y"), reading)
+    assert on.on_target and on.off_mm < 3.0, on.off_mm
+
+    picture = draw_guide(frame, finder, layout, off)
+    assert picture.shape[1] == 1280 and picture.shape[2] == 3
+
+    gone = guide(layout, layout.spot("X"), finder.find(_camera_view(_flat_table([]))))
+    assert gone.found is None and not gone.on_target and "not seen" in gone.text()
+
+
+def test_the_shipped_layout_loads_and_its_spots_are_apart() -> None:
+    layout = Layout.load(Path(__file__).resolve().parents[1] / "config" / "layouts" / "cube_6_3.json")
+    assert sum(s.role == "practice" for s in layout.spots) == 6 and sum(s.role == "test" for s in layout.spots) == 3
+    centres = np.array([s.centre_mm for s in layout.spots])
+    gaps = np.linalg.norm(centres[:, None] - centres[None], axis=-1)[np.triu_indices(len(centres), 1)]
+    assert gaps.min() >= layout.object_size_mm, gaps.min()
 
 
 if __name__ == "__main__":
