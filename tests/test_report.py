@@ -79,6 +79,8 @@ def test_ending_combines_the_camera_and_the_gripper():
     assert ending("on_table", "time_limit", "lost") == DROPPED
     assert ending("on_table", "key_f", "no_grasp") == NEVER_GRASPED
     assert ending("not_seen", "time_limit", "held_at_end") == NEVER_LET_GO
+    assert ending("on_table", "time_limit", "held_at_end") == NEVER_LET_GO      # it fell out as the arm glided home
+    assert ending("in_goal", "time_limit", "held_at_end") == IN_TRAY
     assert ending("on_table", "time_limit", None) == LEFT_ON_TABLE              # an old episode with no gripper recording
     assert ending("not_seen", "time_limit", "no_grasp") == OTHER                # gone, and never held: knocked out of view
     assert ending("in_goal", "stopped", "released") == OTHER and ending("not_judged", "time_limit", "released") == OTHER
@@ -138,6 +140,15 @@ def test_the_report_is_drawn_for_a_live_session_and_for_an_evaluation_alone():
         assert out["human_effort"]["correction_seconds"] == 12.5 and len(out["learning_curve"]) == 2
         assert out["final_evaluation"]["all"]["successes"] == 6 and out["final_evaluation"]["ended"] == {IN_GOAL: 6, ON_TABLE: 2}
         assert out["final_endings"] == {IN_TRAY: 6, NEVER_GRASPED: 2} and out["final_tries"][0]["grasp_stage"] == "released"
+        # The person overrules the camera on try 2 of the snapshot's evaluation; the recorded tries stay as they were.
+        before = (root / "20260102_000001" / "eval_tries.jsonl").read_text()
+        (root / "20260102_000001" / "corrections.json").write_text(json.dumps({"2": {"success": True, "why": "was in the tray"}}))
+        fixed = report_script.build(root / "20260102_000001")
+        assert fixed["final_evaluation"]["all"]["successes"] == 2 and fixed["final_endings"][IN_TRAY] == 2
+        assert fixed["corrected_by_hand"] == [{"try": 2, "spot": "A2", "success": True, "why": "was in the tray"}]
+        assert (root / "20260102_000001" / "eval_tries.jsonl").read_text() == before
+        assert report_script.build(live)["learning_curve"][0]["practice"]["successes"] == 2
+        (root / "20260102_000001" / "corrections.json").unlink()
         alone = report_script.build(root / "20260102_000001")
         assert alone["human_effort"] is None and alone["final_evaluation"]["all"]["tries"] == 8
         assert alone["final_endings"] == {IN_TRAY: 1, NEVER_GRASPED: 4, NEVER_LET_GO: 3}

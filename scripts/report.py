@@ -250,7 +250,8 @@ def build(session: Path, sessions_root: Path | None = None) -> dict:
 
     report = {
         "session": session.name, "purpose": manifest.get("purpose"), "code": code, "human_effort": effort, "episodes": rows,
-        "learning_curve": curve, "final_evaluation": final_summary, "final_endings": count_endings(final_tries),
+        "learning_curve": curve, "final_evaluation": final_summary,
+        "corrected_by_hand": [{"try": t["index"], "spot": t["spot"], "success": t["success"], "why": t["corrected"]} for t in final_tries if "corrected" in t], "final_endings": count_endings(final_tries),
         "final_tries": [{k: t[k] for k in ("index", "spot", "role", "ended_by", "seconds", "success", "ending", "grasp_stage", "holds")} | {"verdict": t["verdict"]} for t in final_tries],
         "evaluations": [{k: e[k] for k in ("session", "after_episode", "summary")} for e in evaluations],
     }
@@ -277,6 +278,8 @@ def main() -> None:
     f = report["final_evaluation"]
     if f and not report["learning_curve"]:
         print(f"  Evaluation: {f['all']['successes']}/{f['all']['tries']} (plausible range {f['all']['low']:.0%} to {f['all']['high']:.0%})")
+    for c in report["corrected_by_hand"]:
+        print(f"  Corrected by hand: try {c['try']} ({c['spot']}) counted as {'a success' if c['success'] else 'a failure'}: {c['why']}")
     if report["final_endings"]:
         print("  How the tries ended: " + ", ".join(f"{n} {name}" for name, n in report["final_endings"].items()))
     if e and e.get("grasps_lost"):

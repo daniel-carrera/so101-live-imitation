@@ -44,17 +44,35 @@ def ending(where: str, ended_by: str, stage: str | None) -> str:
         return OTHER
     if where == IN_GOAL:
         return IN_TRAY
-    if stage == HELD_AT_END and where in (NOT_SEEN, ON_TABLE):
-        return NEVER_LET_GO if where == NOT_SEEN else OTHER   # held, yet the camera saw it on the table: contradictory
+    if stage == HELD_AT_END:
+        return NEVER_LET_GO      # whatever the camera saw afterwards: the cube can fall out as the arm glides home
     if where == ON_TABLE:
         return {RELEASED: MISSED, LOST: DROPPED, NO_GRASP: NEVER_GRASPED}.get(stage, LEFT_ON_TABLE)
     return OTHER
 
 
+CORRECTIONS_FILE = "corrections.json"
+
+
+def corrections(session_dir: Path) -> dict[int, dict]:
+    """Verdicts the person overruled after the session, by try number: {"11": {"success": true, "why": "..."}}.
+
+    The recorded tries are never edited; the report applies these on top and says how many it applied.
+    """
+    path = Path(session_dir) / CORRECTIONS_FILE
+    return {int(k): v for k, v in json.loads(path.read_text()).items()} if path.exists() else {}
+
+
 def with_endings(session_dir: Path, tries: list[dict]) -> list[dict]:
-    """The tries of one evaluation session, each with its grasp stage and its ending."""
+    """The tries of one evaluation session, each with its grasp stage and its ending, hand corrections applied."""
     session_dir, out = Path(session_dir), []
+    fixed = corrections(session_dir)
     for t in tries:
+        if t["index"] in fixed:
+            c = fixed[t["index"]]
+            where = IN_GOAL if c["success"] else (ON_TABLE if t["verdict"]["where"] == IN_GOAL else t["verdict"]["where"])
+            t = {**t, "success": bool(c["success"]), "corrected": c.get("why", ""), "recorded_success": t["success"],
+                 "verdict": {**t["verdict"], "where": where, "success": bool(c["success"])}}
         files = sorted(session_dir.glob(f"ep_{t['episode_id']:04d}_y*.npz"))
         grasp = episode_grasp(files[0]) if files else {"stage": None, "holds": []}
         out.append({**t, "grasp_stage": grasp["stage"], "holds": grasp["holds"],
