@@ -1,0 +1,125 @@
+"""Offline tests for the table object finder, on a drawn table seen through a made-up tilted camera."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import cv2
+import numpy as np
+
+from live_imitation.table_objects import TableError, TableFinder, colour_name, load_geometry
+
+PX_PER_MM = 2.0
+ORIGIN_MM = (-260.0, -220.0)   # table mm at the canvas's top-left corner
+CANVAS_MM = (700.0, 600.0)
+
+
+def _to_canvas(points_mm) -> np.ndarray:
+    return ((np.asarray(points_mm, dtype=np.float32) - ORIGIN_MM) * PX_PER_MM).astype(np.float32)
+
+
+def _flat_table(objects: list[tuple[tuple[float, float], float, tuple[int, int, int]]]) -> np.ndarray:
+    """The table seen straight down: light floor, the two tags where the geometry file puts them, flat squares."""
+    geometry = load_geometry()
+    w, h = int(CANVAS_MM[0] * PX_PER_MM), int(CANVAS_MM[1] * PX_PER_MM)
+    canvas = np.full((h, w, 3), 225, dtype=np.uint8)
+    dictionary = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_APRILTAG_36h11)
+    for tag_id, tag in geometry["tags"].items():
+        marker = cv2.aruco.generateImageMarker(dictionary, int(tag_id), 200)
+        src = np.float32([[0, 0], [199, 0], [199, 199], [0, 199]])          # the detector's corner order
+        warp = cv2.getPerspectiveTransform(src, _to_canvas(tag["corners"]))
+        drawn = cv2.warpPerspective(cv2.cvtColor(marker, cv2.COLOR_GRAY2BGR), warp, (w, h), borderValue=(0, 255, 0))
+        covered = cv2.warpPerspective(np.full((200, 200), 255, np.uint8), warp, (w, h)) > 0
+        canvas[covered] = drawn[covered]
+    for (cx, cy), side, bgr in objects:
+        half = side / 2
+        corners = _to_canvas([[cx - half, cy - half], [cx + half, cy + half]])
+        cv2.rectangle(canvas, tuple(int(v) for v in corners[0]), tuple(int(v) for v in corners[1]), bgr, -1)
+    return canvas
+
+
+def _camera_view(flat: np.ndarray) -> np.ndarray:
+    """The same table through a tilted camera, 640 x 480, with the far side at the top and squeezed."""
+    h, w = flat.shape[:2]
+    src = np.float32([[0, 0], [w, 0], [w, h], [0, h]])
+    dst = np.float32([[110, 30], [530, 30], [630, 470], [10, 470]])
+    # table y grows away from the camera, so flip it: far side to the top of the picture
+    flipped = cv2.flip(flat, 0)
+    return cv2.warpPerspective(flipped, cv2.getPerspectiveTransform(src, dst), (640, 480), borderValue=(225, 225, 225))
+
+
+def test_tags_give_a_tight_fit_and_objects_are_found_where_they_were_drawn() -> None:
+    finder = TableFinder()
+    finder.set_reference(_camera_view(_flat_table([])))
+    drawn = [((60.0, 120.0), 30.0, (40, 80, 200)), ((-100.0, 200.0), 40.0, (170, 110, 20)), ((250.0, 60.0), 50.0, (40, 40, 40))]
+    reading = finder.find(_camera_view(_flat_table(drawn)))
+
+    assert reading.fit_mm < 1.0, reading.fit_mm
+    assert reading.tag_shift_px < 0.5
+    assert [o.label for o in reading.objects] == ["blue", "orange", "black"], [o.label for o in reading.objects]
+    by_label = {o.label: o for o in reading.objects}
+    for (cx, cy), side, _ in drawn:
+        obj = min(reading.objects, key=lambda o: np.hypot(o.centre_mm[0] - cx, o.centre_mm[1] - cy))
+        # flat squares have no height, so the outline's centre is the true centre ...
+        assert np.hypot(obj.centre_mm[0] - cx, obj.centre_mm[1] - cy) < 2.5, (obj.label, obj.centre_mm)
+        # ... and the nearest point is on the edge facing the camera (smaller table y)
+        assert abs(obj.near_mm[1] - (cy - side / 2)) < 2.5, (obj.label, obj.near_mm)
+        assert abs(obj.size_mm[0] - side) < 4.0 and abs(obj.size_mm[1] - side) < 4.0, (obj.label, obj.size_mm)
+    assert by_label["black"].colour_rgb[0] < 80
+
+
+def test_empty_table_reads_as_empty_and_the_arm_zone_is_ignored() -> None:
+    finder = TableFinder()
+    empty = _camera_view(_flat_table([]))
+    finder.set_reference(empty)
+    assert finder.find(empty).objects == []
+    # something orange where the arm rests (table x 50, y -100) must not be reported
+    reading = finder.find(_camera_view(_flat_table([((50.0, -100.0), 60.0, (40, 110, 220))])))
+    assert reading.objects == [], [o.label for o in reading.objects]
+
+
+def test_a_darker_patch_with_the_same_colour_is_not_an_object() -> None:
+    finder = TableFinder()
+    finder.set_reference(_camera_view(_flat_table([])))
+    shadow = _camera_view(_flat_table([((100.0, 150.0), 60.0, (190, 190, 190))]))   # floor 225 -> 190, no colour
+    assert finder.find(shadow).objects == []
+
+
+def test_refuses_when_a_tag_is_hidden_or_the_view_has_moved() -> None:
+    finder = TableFinder()
+    empty = _camera_view(_flat_table([]))
+    finder.set_reference(empty)
+
+    hidden = empty.copy()
+    hidden[:, :250] = 225                                    # wipe the left part of the picture: one tag gone
+    for picture in (hidden, np.roll(empty, 8, axis=1)):      # and a camera that slid 8 px sideways
+        try:
+            finder.find(picture)
+        except TableError:
+            continue
+        raise AssertionError("expected TableError")
+
+    try:
+        TableFinder().find(empty)
+    except TableError:
+        pass
+    else:
+        raise AssertionError("expected TableError without a reference")
+
+
+def test_colour_names() -> None:
+    assert colour_name((198, 83, 54)) == "orange"
+    assert colour_name((176, 43, 45)) == "red"
+    assert colour_name((25, 117, 169)) == "blue"
+    assert colour_name((51, 56, 62)) == "black"
+
+
+if __name__ == "__main__":
+    for name, fn in list(globals().items()):
+        if name.startswith("test_"):
+            fn()
+            print(f"ok  {name}")
+    print("all table-object tests passed")

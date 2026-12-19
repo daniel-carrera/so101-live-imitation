@@ -20,3 +20,6 @@ results/sessions/
 
 # CAD files for the fixture (kept on disk only)
 cad/
+
+# Table pictures for the object finder (rig state, kept on disk only)
+results/table/

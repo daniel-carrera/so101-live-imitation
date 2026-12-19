@@ -1,0 +1,52 @@
+{
+  "note": "Table frame in millimetres, fixed by the two floor AprilTags (36h11, ids 0 and 1, 60 mm). Copied from so101-tolerance-radius/config/table_geometry.json (registered 2026-10-06 against a printed sheet, fit 0.4 mm). Checked against a still on 2026-12-18: 0.24 mm. Re-copy if the tags are ever moved and re-registered there.",
+  "tag_family": "36h11",
+  "tag_mm": 60.0,
+  "tags": {
+    "0": {
+      "corners": [
+        [
+          288.57,
+          54.35
+        ],
+        [
+          348.42,
+          52.2
+        ],
+        [
+          347.63,
+          -8.16
+        ],
+        [
+          287.58,
+          -6.19
+        ]
+      ]
+    },
+    "1": {
+      "corners": [
+        [
+          -181.52,
+          293.22
+        ],
+        [
+          -120.94,
+          294.02
+        ],
+        [
+          -120.57,
+          232.81
+        ],
+        [
+          -180.72,
+          232.56
+        ]
+      ]
+    }
+  },
+  "grid": {
+    "cols": 5,
+    "rows": 3,
+    "cell_mm": 50.0
+  }
+}
