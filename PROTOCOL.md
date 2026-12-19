@@ -4,7 +4,7 @@ The rules for a baseline run, fixed before the data is collected, so that two ru
 Change a rule here first (with the date and the reason), then run. Each session's `manifest.json` records
 the code and layout it used; this page records what the person does.
 
-Status: **draft 1, 2026-12-19.** Items marked *to confirm* are suggestions Daniel has not yet agreed.
+Status: **agreed by Daniel, 2026-12-19.**
 
 ## Setup (the same for every session)
 
@@ -15,7 +15,7 @@ Status: **draft 1, 2026-12-19.** Items marked *to confirm* are suggestions Danie
 | Table reference | `results/table/empty_table.png`, taken with the tray taped in and nothing else on the table |
 | Before starting | `python scripts/table_check.py` on the empty table must report "No objects" and tags within 3 px |
 | Cube placement | On the guide's target, green (within 5 mm), square to the grid |
-| Lighting | Light box on, room lights as on 2026-12-18 *(to confirm: note anything different in `--note`)* |
+| Lighting | Light box on, room lights as on 2026-12-18; note anything different in `--note` |
 | Arm start pose | The pose the follower is in when the session starts is Home; do not move it with `h` |
 | Code | Committed (the session warns if not), all tests passing: `python scripts/run_tests.py` |
 
@@ -28,7 +28,7 @@ python scripts/run_live.py --purpose baseline --note "<anything unusual>"
 - **Episodes: 15** to start (then 20 and 30 in later runs).
 - **Spots:** the six practice spots only, in the guide's rotation. Never a test spot.
   15 episodes is two and a half rounds, so A2, A3 and B1 are visited three times and B3, C1, C2 twice.
-  *(to confirm: 18 would be three full rounds.)*
+  Accepted for the first run; 18 would be three full rounds.
 - **Episodes 1 and 2** are demonstrations: take over with SPACE and drive the whole task.
 - **From episode 3** the network drives. Take over only when it is stuck, about to drop or miss, or has
   stopped making progress for about 3 seconds. Hand back as soon as it is on a good path.
@@ -47,8 +47,8 @@ python scripts/run_live.py --eval results/sessions/<session>/snapshots/ep_0010 -
 ```
 
 - **Final network:** 5 tries at each of the nine spots, 45 tries, about 35 minutes.
-- **Snapshots (5, 10):** 2 tries per spot, 18 tries, about 15 minutes each. *(to confirm: with 2 tries a
-  spot's result is coarse; the practice / test totals are what to read.)*
+- **Snapshots (5, 10):** 2 tries per spot, 18 tries, about 15 minutes each. With 2 tries a spot's result
+  is coarse; the practice / test totals are what to read.
 - **Time limit:** 30 s per try. The arm then glides home by itself and the table is judged.
 - **Success:** the cube's outline centre is inside the tray, as measured by the overhead camera
   (the layout's `object_in_goal` rule). Press `w` or `f` as well when you can see the result: it is kept
