@@ -43,6 +43,9 @@ def main() -> None:
     p.add_argument("--tries", type=int, default=5, help="Evaluation: tries per spot (default 5)")
     p.add_argument("--time-limit", type=float, default=30.0, help="Evaluation: seconds before a try is ended and judged (default 30)")
     p.add_argument("--eval-seed", type=int, default=0, help="Evaluation: the order of the tries (same seed, same order)")
+    p.add_argument("--learn", choices=["human_success", "approved"], default="human_success",
+                   help="What the network learns from: your driving in successful episodes (default, the baseline rule), "
+                        "or 'approved': your driving plus the network's driving you approve with 'k', in any episode")
     p.add_argument("--purpose", default=None, help="What this session is for, e.g. demos, baseline, eval (kept in the session's manifest)")
     p.add_argument("--note", default="", help="A line about this session, kept in its manifest")
     args = p.parse_args()
@@ -63,6 +66,7 @@ def main() -> None:
         show_view=not args.no_view,
         layout_path=None if args.no_guide else args.layout,
         snapshot_every=args.snapshot_every,
+        learn_rule=args.learn,
         eval_from=args.eval,
         tries_per_spot=args.tries,
         time_limit_s=args.time_limit,

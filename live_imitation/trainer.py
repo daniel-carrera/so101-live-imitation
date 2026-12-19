@@ -113,8 +113,8 @@ class CooperativeMPSTrainer:
         self._publish_weights()
 
     def submit_episode(self, ep: EpisodeData) -> None:
-        if ep.outcome_y == 1:
-            self._ingest_q.put(ep)
+        """Hand an episode to the learner. The buffer's rule decides which of its ticks are used, if any."""
+        self._ingest_q.put(ep)
 
     def request_pause(self, max_pause_s: float = 0.15) -> None:
         """Signal trainer to finish its current ~8-13 ms step, flush Metal, and yield GPU.

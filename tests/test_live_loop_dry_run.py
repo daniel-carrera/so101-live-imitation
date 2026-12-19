@@ -42,6 +42,57 @@ SCRIPT = Script(
 )
 
 
+# The 'approved' rule: 'k' keeps the network's driving for training; good parts of a failed episode still count.
+KEEP_SCRIPT = Script(
+    keys={
+        5: "n", 8: " ", 10: " ", 72: "w",          # episodes 1 and 2: demonstrations, as above
+        76: "n", 79: " ", 81: " ", 143: "w",
+        230: "n", 250: "k", 290: "k",              # episode 3: kept for 2 s, tapped off (last 0.5 s dropped) ...
+        300: "k", 330: " ", 350: " ",              # ... kept again until a takeover (last 0.5 s dropped) ...
+        372: " ", 380: "k", 400: "w",              # ... handed back, kept to the end, success
+        410: "n", 420: "k", 440: "k",              # episode 4: a kept stretch that was tapped off ...
+        450: "k", 470: "f",                        # ... and one still going when the episode failed
+        475: "q",
+    },
+    driving=[(10, 72), (81, 143), (350, 372)],
+)
+
+
+def check_keep(summary: dict, rig: FakeRig, session: Path) -> None:
+    from live_imitation.buffer import APPROVED, training_ticks
+
+    assert [e["outcome_y"] for e in summary["episodes"]] == [1, 1, 1, 0] and summary["trainer_error"] is None
+    ep3, ep4 = np.load(session / "ep_0003_y1.npz"), np.load(session / "ep_0004_y0.npz")
+    k3, h3, k4 = ep3["keep"], ep3["human"], ep4["keep"]
+
+    def runs(flags):   # (start, length) of each stretch of ones
+        edges = np.flatnonzero(np.diff(np.concatenate([[0], flags, [0]])))
+        return [(int(a), int(b - a)) for a, b in zip(edges[::2], edges[1::2])]
+
+    assert not (k3 & h3).any() and np.load(session / "ep_0001_y1.npz")["keep"].sum() == 0
+    r3 = runs(k3)
+    assert len(r3) == 3 and 28 <= r3[0][1] <= 31 and 18 <= r3[1][1] <= 21 and r3[2][0] + r3[2][1] == len(k3), r3
+    print(f"ok  episode 3 kept three stretches of the network's driving ({[n for _, n in r3]} ticks): each tap-off and the takeover dropped the last half second")
+
+    r4 = runs(k4)
+    assert len(r4) == 2 and 8 <= r4[0][1] <= 11 and r4[1][0] + r4[1][1] == len(k4), r4
+    learned = training_ticks(ep4["human"], k4, 0, APPROVED)
+    assert runs(learned) == [r4[0]], runs(learned)
+    print(f"ok  episode 4 failed: its tapped-off stretch ({r4[0][1]} ticks) is learned from, the one that ran into the failure is not")
+
+    assert summary["success_episodes"] == 4      # here: episodes that added training ticks, the failed one included
+    expected = sum(int(training_ticks(z["human"], z["keep"], int(z["outcome_y"]), APPROVED).sum())
+                   for z in (np.load(f) for f in sorted(session.glob("ep_*.npz"))))
+    assert summary["buffer_frames_D_H"] == expected, (summary["buffer_frames_D_H"], expected)
+    assert summary["episodes"][2]["kept_steps"] == int(k3.sum())
+    print(f"ok  the training buffer holds exactly the approved ticks ({expected}: the person's driving plus the kept stretches)")
+
+    shown = FakeViewer.banners
+    assert any("KEEPING the network's driving" in b for b in shown) and any(b.endswith("'k'=KEEP") for b in shown)
+    assert rig.biggest_jump <= 15.0 + 1e-3 and json.loads((session / "manifest.json").read_text())["settings"]["learn_rule"] == "approved"
+    print("ok  the camera window showed KEEPING while it was on; the manifest records the rule")
+
+
 # Evaluation of the session above: two spots, two tries each, 2 s per try.
 EVAL_SCRIPT = Script(
     keys={
@@ -198,6 +249,13 @@ if __name__ == "__main__":
     print("\n--- checks ---")
     check(summary, rig, session)
     print("live loop dry run passed\n")
+    assert not any("KEEP" in b for b in FakeViewer.banners)      # the baseline rule shows no 'k' key
+    FakeViewer.banners.clear()
+    k_summary, k_rig, k_session = run(KEEP_SCRIPT, learn_rule="approved", snapshot_every=0)
+    print("\n--- checks: learning from approved driving ---")
+    check_keep(k_summary, k_rig, k_session)
+    shutil.rmtree(k_session.parent, ignore_errors=True)
+    print("keep-key dry run passed\n")
 
     layout_path = session.parent / "two_spots.json"
     layout_path.write_text(json.dumps(EVAL_LAYOUT))

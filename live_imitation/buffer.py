@@ -37,6 +37,31 @@ class EpisodeData:
     plan_ticks: np.ndarray | None = None   # int32 (P,) row index of the tick the plan was made on
     plan_chunks: np.ndarray | None = None  # float32 (P, 8, 5, 6) all candidates, slots 0-4, before any executor processing
     plan_choice: np.ndarray | None = None  # int8 (P,) which of the 8 candidates the executor picked
+    keep: np.ndarray | None = None         # uint8 (T,) 1 on network-driven ticks the person approved with 'k'
+
+
+HUMAN_SUCCESS, APPROVED = "human_success", "approved"
+
+
+def training_ticks(human: np.ndarray, keep: np.ndarray | None, outcome_y: int, rule: str = HUMAN_SUCCESS) -> np.ndarray:
+    """Which ticks of an episode the network learns from: uint8 (T,).
+
+    human_success  the person's driving, in episodes marked successful (h=1 & y=1).
+    approved       the person's driving plus the network's driving they approved with 'k', in any episode.
+                   If the episode failed while such a stretch was still going, that last stretch is left out:
+                   it led straight into the failure.
+    """
+    human = np.asarray(human, dtype=np.uint8)
+    if rule == HUMAN_SUCCESS:
+        return human if outcome_y == 1 else np.zeros_like(human)
+    if rule != APPROVED:
+        raise ValueError(f"unknown learning rule {rule!r}")
+    learn = human | (np.asarray(keep, dtype=np.uint8) if keep is not None else 0)
+    if outcome_y != 1 and len(learn) and learn[-1]:
+        learn = learn.copy()
+        off = np.flatnonzero(learn == 0)
+        learn[(off[-1] + 1 if len(off) else 0):] = 0
+    return learn
 
 
 # =============================================================================
@@ -126,6 +151,7 @@ class CachedPatchBuffer:
         self._write_ptr = 0
         self.total_added = 0
         self.success_episodes = 0
+        self.learn_rule = HUMAN_SUCCESS   # which ticks are learned from: see training_ticks
 
         # Pre-allocate slabs directly on unified memory (16k frames * 150 KB ~= 2.3 GiB).
         self.patches = torch.empty(
@@ -144,12 +170,10 @@ class CachedPatchBuffer:
         encoder,
         encode_batch_views: int = 64,
     ) -> int:
-        """Filter h=1 & y=1, batch-encode frames ONCE through FrozenDINOv2Small, and append."""
-        if episode.outcome_y != 1:
-            return 0
-
+        """Pick the ticks to learn from (training_ticks), batch-encode their frames ONCE through FrozenDINOv2Small, and append."""
+        learn = training_ticks(episode.human, episode.keep, episode.outcome_y, self.learn_rule)
         h_indices, q_np, chunks_np, masks_np = extract_human_chunks(
-            episode.states, episode.actions, episode.human, horizon=self.horizon
+            episode.states, episode.actions, learn, horizon=self.horizon
         )
         m = len(h_indices)
         if m == 0:
@@ -284,6 +308,8 @@ class EpisodeArchiver:
                     human=item.human,
                     timestamps=item.timestamps,
                 )
+                if item.keep is not None:
+                    payload["keep"] = item.keep
                 if item.loads_pct is not None:
                     payload["loads_pct"] = item.loads_pct
                 if item.currents_ma is not None:

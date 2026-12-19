@@ -29,6 +29,7 @@ class EpisodeRecorder:
         self.states: list[np.ndarray] = []
         self.actions: list[np.ndarray] = []
         self.human: list[int] = []
+        self.keep: list[int] = []
         self.timestamps: list[float] = []
         self.loads: list[np.ndarray] = []
         self.currents: list[np.ndarray] = []
@@ -41,7 +42,16 @@ class EpisodeRecorder:
         """Log a raw plan. Call BEFORE `add` on the same tick: its row is the tick about to be appended."""
         self.plans.append((len(self.states), candidates, choice))
 
-    def add(self, images, state, action, human: int, timestamp: float, loads, currents) -> None:
+    def drop_kept_tail(self, ticks: int) -> int:
+        """Un-keep the last `ticks` ticks (the person reacts late: the motion had already gone wrong). Returns how many were kept."""
+        tail = self.keep[-ticks:] if ticks > 0 else []
+        dropped = sum(tail)
+        if tail:
+            self.keep[-len(tail):] = [0] * len(tail)
+        return dropped
+
+    def add(self, images, state, action, human: int, timestamp: float, loads, currents, keep: int = 0) -> None:
+        self.keep.append(keep)
         self.images.append(images)
         self.states.append(state)
         self.actions.append(action)
@@ -71,6 +81,7 @@ class EpisodeRecorder:
                 else np.zeros((0, 8, 5, 6), dtype=np.float32)
             ),
             plan_choice=np.asarray([p[2] for p in self.plans], dtype=np.int8),
+            keep=np.asarray(self.keep, dtype=np.uint8),
         )
 
 
@@ -87,6 +98,7 @@ def episode_record(ep: EpisodeData, grad_steps: int, buffer_frames: int) -> dict
         "steps": t_len,
         "h1_steps": h1_cnt,
         "h1_fraction": round(h1_cnt / max(1, t_len), 3),
+        "kept_steps": int(ep.keep.sum()) if ep.keep is not None else 0,
         "grad_steps_at_end": grad_steps,
         "buffer_frames": buffer_frames,
         "arm_max_track_err_deg": round(arm_track_max, 2),

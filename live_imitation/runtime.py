@@ -17,7 +17,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from live_imitation.buffer import CachedPatchBuffer, EpisodeArchiver
+from live_imitation.buffer import CachedPatchBuffer, EpisodeArchiver, training_ticks
 from live_imitation.cameras import DualCameraRig, discover_macos_cameras
 from live_imitation.evaluation import (
     NOT_JUDGED, EvalLog, EvalPlan, JudgeWorker, Try, Verdict, evaluated_name, read_tries, summarize, task_rule,
@@ -68,6 +68,8 @@ class LiveSessionConfig:
     no_mic: bool = False
     show_view: bool = True
     layout_path: Path | None = None  # placement layout; None = no placement guide
+    learn_rule: str = "human_success"   # or "approved": also learn from network driving approved with 'k' (buffer.training_ticks)
+    keep_trim_s: float = 0.5            # un-keep this much before each tap-off or takeover (reaction time)
     snapshot_every: int = 5        # save the network after every this many episodes (0 = only at the end)
     eval_from: Path | None = None  # a saved session to test: its network is loaded, frozen, and tried with no help
     tries_per_spot: int = 5
@@ -164,6 +166,8 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
     print("Loading FrozenDINOv2Small (pretrained) + pre-allocating fp16 patch buffer...")
     encoder = FrozenDINOv2Small(img_size=140, pretrained=True, use_hub=False).to(device).eval()
     buffer = CachedPatchBuffer(capacity=cfg.buffer_capacity, grid_size=10, device=device)
+    buffer.learn_rule = cfg.learn_rule
+    training_ticks(np.zeros(1, np.uint8), None, 1, cfg.learn_rule)   # an unknown rule stops the session here, not after an episode
     trainer = CooperativeMPSTrainer(
         encoder=encoder,
         buffer=buffer,
@@ -227,6 +231,7 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
         "    VOICE/SPC  : exit HUMAN [h=1] back to AUTO [h=0] (c = cancel sync)\n"
         "    w          : mark SUCCESS (y=1) immediately (even from HUMAN!) -> STANDBY\n"
         "    f          : mark FAIL    (y=0) & archive only                -> STANDBY\n"
+        "    k          : (--learn approved) keep the network's driving for training; k again to stop\n"
         "  q / Ctrl-C   : save checkpoint & safe shutdown (leader limp, follower holding)\n"
     )
 
@@ -237,6 +242,9 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
     going_home_t0 = 0.0
 
     rec = EpisodeRecorder()  # the ticks of the episode being recorded
+    approved = cfg.learn_rule == "approved" and cfg.eval_from is None   # the 'k' key is live
+    keeping = False                                                      # 'k' is on: network-driven ticks are being kept
+    keep_trim_ticks = int(round(cfg.keep_trim_s * cfg.hz))
     limit_ticks = int(round(cfg.time_limit_s * cfg.hz))
     snapshot_threads: list[threading.Thread] = []
     try_ended: dict | None = None  # evaluation: a try that is over and waits for the arm to be home and the table judged
@@ -278,8 +286,16 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
         executor.clear_chunk()
         log_event(msg)
 
+    def stop_keeping(why: str, trim: bool = True) -> None:
+        nonlocal keeping
+        if keeping:
+            keeping = False
+            dropped = rec.drop_kept_tail(keep_trim_ticks) if trim else 0
+            log_event(f"KEEP off ({why}): {sum(rec.keep)} ticks kept so far" + (f", last {dropped} dropped" if dropped else ""))
+
     def commit_episode(outcome_y: int) -> None:
         nonlocal in_episode
+        stop_keeping("episode ended", trim=False)   # a failed ending drops the whole last stretch: buffer.training_ticks
         trainer.resume()
         rig.disable_leader_torque()
         sm.exit_to_auto()
@@ -289,7 +305,8 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
         ep = rec.finish(episode_id, outcome_y)
         if ep is not None:
             archiver.submit(ep)
-            if outcome_y == 1 and eval_plan is None:
+            # Before the network exists only successful demonstrations count; after that the learning rule decides.
+            if eval_plan is None and (outcome_y == 1 or (approved and trainer.stats_locked)):
                 trainer.submit_episode(ep)
             meta = episode_record(ep, grad_steps=trainer.grad_steps, buffer_frames=buffer.size)
             episodes_meta.append(meta)
@@ -376,6 +393,7 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
                         end_try("stopped", None, follower_q, t_start)  # no takeovers in evaluation: SPACE stops the try
                     elif ch == " ":
                         going_home_ramp = None
+                        stop_keeping("takeover")
                         if sm.mode == ControlMode.AUTO:
                             trainer.resume()
                             rig.enable_leader_sync_safe()
@@ -452,6 +470,12 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
                             commit_episode(outcome_y=1)
                         elif ch in ("f", "F"):
                             commit_episode(outcome_y=0)
+                        elif ch in ("k", "K") and approved and sm.mode == ControlMode.AUTO and trainer.stats_locked:
+                            if keeping:
+                                stop_keeping("tapped off")
+                            else:
+                                keeping = True
+                                log_event("KEEP on: the network's driving is being kept for training ('k' again to stop)")
 
                 if stop_now:
                     break
@@ -542,7 +566,8 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
                     # Passive STS3215 effort telemetry (Present_Load % + Present_Current mA, ~1 ms)
                     loads_pct, currents_ma = rig.read_follower_effort()
 
-                    rec.add(pair_u8, follower_q, cmd_q, h_flag, t_start, loads_pct, currents_ma)
+                    rec.add(pair_u8, follower_q, cmd_q, h_flag, t_start, loads_pct, currents_ma,
+                            keep=int(keeping and h_flag == 0 and sm.mode == ControlMode.AUTO))
                     if eval_plan is not None and len(rec) >= limit_ticks:
                         end_try("time_limit", None, follower_q, t_start)
 
@@ -604,6 +629,9 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
                             v_banner = f"{left_s:2d} s LEFT | EVALUATION {eval_plan.progress()} | SPACE=STOP  'w'/'f'=your verdict"
                         elif trainer.stats_locked:
                             v_banner = f"Ep {episode_id} AUTO [LIVE POLICY] (t={len(rec)}) | SPACE=takeover  'w'=SUCCESS  'f'=FAIL"
+                            if approved:
+                                v_banner = (f"Ep {episode_id} KEEPING the network's driving ({sum(rec.keep)} ticks) | 'k'=stop  SPACE=takeover  'w'  'f'"
+                                            if keeping else v_banner + "  'k'=KEEP")
                         else:
                             v_banner = f"Ep {episode_id} AUTO [HOLD demo {buffer.success_episodes}/{cfg.lock_after_episodes}] | SPACE=steer  'w'=SUCCESS"
                     viewer.publish(pair_u8, v_mode, v_banner, telemetry)

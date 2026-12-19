@@ -63,7 +63,7 @@ def test_episode_record_numbers():
     rec.actions[6][5] += 40.0                              # the gripper (joint 6) is left out of the arm figures
     record = episode_record(rec.finish(4, 1), grad_steps=123, buffer_frames=456)
     assert record == {
-        "episode_id": 4, "outcome_y": 1, "steps": 10, "h1_steps": 3, "h1_fraction": 0.3,
+        "episode_id": 4, "outcome_y": 1, "steps": 10, "h1_steps": 3, "h1_fraction": 0.3, "kept_steps": 0,
         "grad_steps_at_end": 123, "buffer_frames": 456,
         "arm_max_track_err_deg": 2.5, "arm_max_load_pct": 19.0, "arm_max_current_ma": 109.0,
     }, record
