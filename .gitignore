@@ -23,3 +23,5 @@ cad/
 
 # Table pictures for the object finder (rig state, kept on disk only)
 results/table/
+# Large or rig-specific files of the archived side quests (kept on disk only)
+archive/side_quests/*/data/
