@@ -1,8 +1,9 @@
 """Review an episode after it ends: replay it and mark, with the mouse, the stretches worth learning from.
 
 Like trimming a video: move the mouse along the timeline to replay, drag to mark a stretch (green), drag with
-the right button (or with shift held) to unmark, ENTER to confirm. The person's own driving is marked to begin
-with and can be unmarked. What comes out is one flag per tick: learn from this tick, or not.
+the right button (or with shift held) to unmark, ENTER to confirm. Only the network's driving can be marked or
+unmarked: the person's own driving stays as it opened (marked, unless it ran into a failed ending).
+What comes out is one flag per tick: learn from this tick, or not.
 
 Three parts, so that the first two can be tested without a screen:
     ReviewState    what is marked, where the playhead is, what a mouse or key event does to them
@@ -86,7 +87,7 @@ class ReviewState:
             self.tick = self.tick_at(x)
             first, last = self.drag_range()
             if last > first:                     # a click without a drag only moves the playhead
-                self.learn[first:last + 1] = 1 if self.drag_marks else 0
+                self._set(slice(first, last + 1), self.drag_marks)
             self.drag_from = None
 
     def on_key(self, code: int) -> None:
@@ -102,9 +103,13 @@ class ReviewState:
         elif code in (ord("r"), ord("R")):
             self.learn = self.start.copy()       # back to how it opened
         elif code in (ord("a"), ord("A")):
-            self.learn[:] = 1
+            self._set(slice(None), True)
         elif code in (ord("x"), ord("X")):
-            self.learn[:] = 0
+            self._set(slice(None), False)
+
+    def _set(self, ticks: slice, on: bool) -> None:
+        """Mark or unmark the network's driving in a stretch. The person's own driving is never changed."""
+        self.learn[ticks] = np.where(self.human[ticks] == 1, self.start[ticks], 1 if on else 0)
 
     def advance(self) -> None:
         """One step of playback."""
@@ -153,11 +158,11 @@ def draw(state: ReviewState, images: np.ndarray, label: str = "") -> np.ndarray:
 
     x = state.x_of(state.tick + 0.5)
     cv2.line(pic, (x, TIMELINE_Y0), (x, LANES["learn"] + LANE_H["learn"] + 6), PLAYHEAD, 2)
-    cv2.putText(pic, "blue: you drove    grey: the network drove" + ("    pink: holding the cube" if state.holding is not None else ""),
+    cv2.putText(pic, "blue: you drove (always kept)    grey: the network drove" + ("    pink: holding the cube" if state.holding is not None else ""),
                 (40, 512), font, 0.45, DIM, 1, cv2.LINE_AA)
     cv2.putText(pic, f"green: learn from this ({state.seconds(state.learn)} s; {state.seconds(state.learn & (1 - state.human))} s of it the network's)",
                 (40, 656), font, 0.5, INK, 1, cv2.LINE_AA)
-    cv2.putText(pic, "move = replay   drag = mark   right-drag or shift-drag = unmark   SPACE = play   r = reset   ENTER = done",
+    cv2.putText(pic, "move = replay   drag = mark   right-drag or shift-drag = unmark   x = unmark all   SPACE = play   r = reset   ENTER = done",
                 (40, 678), font, 0.45, DIM, 1, cv2.LINE_AA)
     return pic
 

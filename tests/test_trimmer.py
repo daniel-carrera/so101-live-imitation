@@ -62,12 +62,28 @@ def test_dragging_marks_a_stretch_in_either_direction():
     assert stretches(s.learn) == [(10, 40), (60, 119), (150, 170)]
 
 
-def test_right_drag_or_shift_drag_unmarks_even_the_persons_driving():
+def test_right_drag_or_shift_drag_unmarks_the_networks_driving_only():
     s = state()
-    drag(s, 100, 130, right=True)
-    assert stretches(s.learn) == [(80, 99)]
-    drag(s, 80, 89, flags=FLAG_SHIFT)
-    assert stretches(s.learn) == [(90, 99)] and s.human[80:120].all()      # who drove is never changed
+    drag(s, 10, 60)
+    drag(s, 30, 40, right=True)
+    assert stretches(s.learn) == [(10, 29), (41, 60), (80, 119)]
+    drag(s, 50, 130, flags=FLAG_SHIFT)       # across the person's stretch: it stays
+    assert stretches(s.learn) == [(10, 29), (41, 49), (80, 119)]
+
+
+def test_the_persons_driving_cannot_be_changed():
+    s = state()
+    drag(s, 0, 199, right=True)
+    assert stretches(s.learn) == [(80, 119)]
+    s.on_key(ord("x"))
+    assert stretches(s.learn) == [(80, 119)]
+    # A failed episode opens with the takeover that ran into the failure left out: it cannot be marked back in.
+    human = np.zeros(N, np.uint8)
+    human[150:] = 1
+    failed = ReviewState(human, np.zeros(N, np.uint8))
+    drag(failed, 100, 199)
+    failed.on_key(ord("a"))
+    assert stretches(failed.learn) == [(0, 149)]
 
 
 def test_a_click_only_moves_the_playhead():
@@ -95,7 +111,7 @@ def test_keys():
     s.on_key(ord("a"))
     assert s.learn.all()
     s.on_key(ord("x"))
-    assert not s.learn.any()
+    assert stretches(s.learn) == [(80, 119)]
     s.tick = 5
     s.on_key(63235), s.on_key(ord("."))
     assert s.tick == 7
