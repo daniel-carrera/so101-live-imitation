@@ -31,6 +31,7 @@ import torch
 from live_imitation.buffer import CachedPatchBuffer, EpisodeArchiver, EpisodeData
 from live_imitation.cameras import DualCameraRig, discover_macos_cameras
 from live_imitation.model import FrozenDINOv2Small, LivePolicy
+from live_imitation.table_objects import EpisodeTableLog
 from live_imitation.robot import (
     ChunkExecutor,
     ControlMode,
@@ -470,6 +471,8 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
         elapsed = time.perf_counter() - session_t0
         print(f"[{elapsed:6.1f}s] {msg}", flush=True)
 
+    table_log = EpisodeTableLog(session_dir, log_event)  # where each object is when an episode starts
+
     log_event("STANDBY — position arm (SPACE -> 'go' -> 'h' to save Home), or press 'n' to start Ep 1")
 
     def enter_human_now(fq: np.ndarray) -> None:
@@ -607,6 +610,7 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
                             mic.disarm()
                             episode_id += 1
                             in_episode = True
+                            table_log.record(episode_id, cams.front.latest().raw_bgr)  # measured on a background thread
                             ep_imgs, ep_q, ep_a, ep_h, ep_ts, ep_loads, ep_currents, ep_plans = [], [], [], [], [], [], [], []
                             sm.exit_to_auto()
                             executor.clear_chunk()
@@ -794,6 +798,7 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
         trainer.stop()
         trainer.save_checkpoint(session_dir)
         archiver.close()
+        table_log.close()
         if viewer is not None:
             viewer.close()
         cams.close()
