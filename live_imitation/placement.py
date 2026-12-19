@@ -10,7 +10,7 @@ Nothing here moves the arm. It reads pictures and draws on copies of them.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import cv2
@@ -29,18 +29,41 @@ class Spot:
 
 
 @dataclass(frozen=True)
+class Goal:
+    """Where the object is meant to end up: a rectangle on the table, such as a tray."""
+    name: str
+    centre_mm: tuple[float, float]
+    size_mm: tuple[float, float]     # extent along table x and y
+
+    def distance_mm(self, point_mm: tuple[float, float]) -> float:
+        """How far a point is outside the rectangle (0 when it is inside or on the edge)."""
+        dx = max(abs(point_mm[0] - self.centre_mm[0]) - self.size_mm[0] / 2, 0.0)
+        dy = max(abs(point_mm[1] - self.centre_mm[1]) - self.size_mm[1] / 2, 0.0)
+        return float(np.hypot(dx, dy))
+
+
+@dataclass(frozen=True)
 class Layout:
     name: str
     object_label: str
     object_size_mm: float
     tolerance_mm: float
     spots: tuple[Spot, ...]
+    goals: tuple[Goal, ...] = ()
+    task: dict = field(default_factory=dict)   # how success is judged: {"success": <rule name>, ...}; see evaluation.py
 
     @classmethod
     def load(cls, path: Path | str) -> Layout:
         d = json.loads(Path(path).read_text())
         spots = tuple(Spot(s["name"], (float(s["centre_mm"][0]), float(s["centre_mm"][1])), s["role"]) for s in d["spots"])
-        return cls(d["name"], d["object"], float(d["object_size_mm"]), float(d["tolerance_mm"]), spots)
+        goals = tuple(
+            Goal(g["name"], (float(g["centre_mm"][0]), float(g["centre_mm"][1])), (float(g["size_mm"][0]), float(g["size_mm"][1])))
+            for g in d.get("goals", [])
+        )
+        return cls(d["name"], d["object"], float(d["object_size_mm"]), float(d["tolerance_mm"]), spots, goals, dict(d.get("task", {})))
+
+    def goal(self, name: str) -> Goal:
+        return next(g for g in self.goals if g.name == name)
 
     def spot(self, name: str) -> Spot:
         return next(s for s in self.spots if s.name == name)
