@@ -31,13 +31,17 @@ the policy grasps better.
 
 ## With real extra detail (full-size snap `cube_near`, taken by Daniel the same evening)
 `sizes.py cube_near` shrinks the 480x480 wrist snap to each size and writes `dino_sizes_wrist_fullsize.png`.
-The cube is at middle distance here, with the tray beside it.
+Daniel took the snap twice; the second replaced the first on disk.
 
-| Size | Cube width | Patches the cube is on | Fills over half of | Jaw resembles the cube | Table |
-|---|---|---|---|---|---|
-| 140 | 24 px | 6 | 3 | 0.58 | 0.31 |
-| 224 | 38 px | 13 | 7 | 0.50 | 0.27 |
-| 280 | 47 px | 17 | 10 | 0.51 | 0.24 |
+| Snap | Size | Cube width | Patches the cube is on | Fills over half of | Jaw resembles the cube | Table |
+|---|---|---|---|---|---|---|
+| First: cube at middle distance | 140 | 24 px | 6 | 3 | 0.58 | 0.31 |
+| | 224 | 38 px | 13 | 7 | 0.50 | 0.27 |
+| | 280 | 47 px | 17 | 10 | 0.51 | 0.24 |
+| Second: cube against the left jaw (the picture kept) | 140 | 63 px | 19 | 10 | 0.49 | 0.33 |
+| | 224 | 101 px | 42 | 27 | 0.48 | 0.29 |
+| | 280 | 126 px | 63 | 42 | 0.33 | 0.24 |
 
-Same pattern as the enlarged recordings: a sharper outline and a cleaner table at the larger sizes, and the
-jaw still resembling the cube at about 0.5. One picture; the cube-between-the-jaws view is not covered.
+With the cube against the jaw, 140 and 224 draw jaw and cube as one connected shape; at 280 the jaw drops to
+0.33 and stands apart from the cube. At 280 the cube's own patches also stop looking alike (a flat face seen
+up close has little in each patch). Two pictures; not a test of whether the policy grasps better.
