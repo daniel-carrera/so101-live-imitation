@@ -45,3 +45,15 @@ Daniel took the snap twice; the second replaced the first on disk.
 With the cube against the jaw, 140 and 224 draw jaw and cube as one connected shape; at 280 the jaw drops to
 0.33 and stands apart from the cube. At 280 the cube's own patches also stop looking alike (a flat face seen
 up close has little in each patch). Two pictures; not a test of whether the policy grasps better.
+
+## Cube between the jaws (full-size snap `cube_in_jaws`)
+| Size | Cube width | Patches the cube is on | Jaw resembles the cube | Table |
+|---|---|---|---|---|
+| 140 | 73 px | 10 | 0.46 | 0.34 |
+| 224 | 117 px | 18 | 0.47 | 0.27 |
+| 280 | 148 px | 29 | 0.52 | 0.25 |
+
+Here size does not help: cube and jaws form one orange mass at every size, and the jaws resemble the cube
+at about 0.5 throughout. (The patch counts are low because the cube is shaded between the jaws and the
+colour rule misses part of it.) What would separate them is colour, not resolution: an object that is not
+orange.
