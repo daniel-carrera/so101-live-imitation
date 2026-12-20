@@ -8,7 +8,7 @@ warnings.filterwarnings("ignore")
 REPO = Path(__file__).resolve().parents[3]; sys.path.insert(0, str(REPO))
 from live_imitation.model import FrozenDINOv2Small, LivePolicy
 
-S = REPO / "results/sessions/20261219_163515"; L = REPO / "results/sessions/20261219_160803"
+S = REPO / ("results/sessions/" + (sys.argv[1] if len(sys.argv) > 2 else "20261219_163515")); L = REPO / ("results/sessions/" + (sys.argv[2] if len(sys.argv) > 2 else "20261219_160803"))
 dev = torch.device("mps")
 enc = FrozenDINOv2Small(img_size=140, pretrained=True, use_hub=False).to(dev).eval()
 pol = LivePolicy(grid_size=10).to(dev).eval(); pol.load_state_dict(torch.load(L / "policy.pt", map_location=dev)["model_state_dict"])
@@ -68,5 +68,5 @@ out = {}
 for key, label, big in names:
     hit = probe(feat[key], big); out[key] = hit
     print(f"  {label:36s}" + "".join(f"{100*hit[m].mean():11.0f}%" for m in stage.values()))
-np.savez(Path(__file__).parent / "spot_probe_hits.npz", spot=spot, tri=tri, tsec=tsec, far=far, **{k.replace(" + ", "_"): v for k, v in out.items()})
+np.savez(Path(__file__).parent / f"spot_probe_hits_{S.name}.npz", spot=spot, tri=tri, tsec=tsec, far=far, **{k.replace(" + ", "_"): v for k, v in out.items()})
 h = out["head"]; print("\ntrained head, by spot:", {s: f"{100*h[spot==s].mean():.0f}%" for s in sorted(set(spot))})
