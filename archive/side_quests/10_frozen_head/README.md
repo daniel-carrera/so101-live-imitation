@@ -31,3 +31,23 @@ costs position.
 
 **Limits.** Held-out error measures copying on recorded frames, not driving on the rig. Four held-out episodes,
 two random starts. The probe covers the nine spots only.
+
+## Follow-up: the head learning more slowly than the planner (`slow_head.py`)
+
+Same data, same measurements; the planner at lr 3e-4, the head at 3e-5 or 3e-6. Two random starts each.
+
+| at 20,000 steps | arm error, deg | gripper error | spot read from the head |
+|---|---|---|---|
+| head trained as now (3e-4) | 1.50 / 1.49 | 1.84 / 1.84 | 73% / 75% |
+| head at 1/10 the rate | 1.64 / 1.60 | 1.92 / 1.99 | 84% / 84% |
+| head at 1/100 the rate | 1.84 / 1.76 | 2.34 / 2.35 | 88% / 88% |
+| head frozen, random | 1.85 / 1.81 | 2.31 / 2.19 | 89% / 88% |
+
+At 1/10 the rate the arm error was still falling at 20,000 steps (1.77 / 1.67 at 10,000); as now, it had stopped
+by 10,000.
+
+**Reading.** A straight trade: the slower the head learns, the more of the cube's position it keeps and the worse
+it copies the recorded driving. On these recordings, keeping the position does not help copying; the head that
+loses the most position copies best. So held-out copying error cannot tell us whether keeping the position would
+reduce stalling. Only driving on the rig can. 1/10 is the candidate worth a rig session: 84% position for about
+0.12 deg of copying error, and it may close that gap with the longer training a live session does.
