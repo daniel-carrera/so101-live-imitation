@@ -17,8 +17,9 @@ def square(path):
     bgr = cv2.imread(str(path)); h, w = bgr.shape[:2]; x0 = (w - h) // 2
     return cv2.cvtColor(bgr[:, x0:x0 + h], cv2.COLOR_BGR2RGB)            # the 480x480 crop the live loop uses
 
-def cube_mask(rgb):
-    hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV); m = ((hsv[..., 1] > 110) & (hsv[..., 0] <= 6) & (hsv[..., 2] > 90)).astype(np.uint8)
+def cube_mask(rgb, blue=False):
+    hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
+    m = (((hsv[..., 1] > 90) & (hsv[..., 0] >= 95) & (hsv[..., 0] <= 130) & (hsv[..., 2] > 50)) if blue else ((hsv[..., 1] > 110) & (hsv[..., 0] <= 6) & (hsv[..., 2] > 90))).astype(np.uint8)
     n, lab, st, _ = cv2.connectedComponentsWithStats(m); k = 1 + int(np.argmax(st[1:, cv2.CC_STAT_AREA])); return lab == k
 
 z = np.load(sorted(glob.glob(str(REPO / "results/sessions/20261219_204036/ep_*.npz")))[4]); W = z["images"][:, 1]    # evaluation try 5
@@ -35,7 +36,7 @@ for size in SIZES:
     for r, (name, src, real) in enumerate(rows):
         im = cv2.resize(src, (size, size), interpolation=cv2.INTER_AREA if src.shape[0] > size else cv2.INTER_CUBIC)
         with torch.inference_mode(): f = enc.encode_views(torch.from_numpy(im[None]).to(dev))[0].float().cpu().numpy().transpose(1, 2, 0)   # (g, g, 384)
-        m = cube_mask(im); cov = cv2.resize(m.astype(np.float32), (g, g), interpolation=cv2.INTER_AREA)
+        m = cube_mask(im, blue="hex" in name); cov = cv2.resize(m.astype(np.float32), (g, g), interpolation=cv2.INTER_AREA)
         ref = f[np.unravel_index(cov.argmax(), cov.shape)]; sim = (f @ ref) / (np.linalg.norm(f, axis=-1) * np.linalg.norm(ref))
         jc = cv2.resize(jaw_mask(im).astype(np.float32), (g, g), interpolation=cv2.INTER_AREA) > 0.6; tb = (cov < 0.01) & ~(cv2.resize(jaw_mask(im).astype(np.float32), (g, g), interpolation=cv2.INTER_AREA) > 0.05)
         ys, xs = np.nonzero(m); stats.append((name, size, int(np.ptp(xs)) + 1, int((cov > 0.1).sum()), int((cov > 0.5).sum()), float(sim[jc].mean()) if jc.any() else float("nan"), float(sim[tb].mean())))

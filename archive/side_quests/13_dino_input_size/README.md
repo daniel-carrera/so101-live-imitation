@@ -57,3 +57,19 @@ Here size does not help: cube and jaws form one orange mass at every size, and t
 at about 0.5 throughout. (The patch counts are low because the cube is shaded between the jaws and the
 colour rule misses part of it.) What would separate them is colour, not resolution: an object that is not
 orange.
+
+## Cube against hexagon, same place in the view (full-size snaps `cube_near` retaken, `hexagon_near`)
+Daniel retook `cube_near` with the cube where the hexagon had been, so both objects are the same size in
+the picture (about 32 px wide at 140) and the same distance from the jaw. This replaced the earlier
+`cube_near` snap on disk.
+
+| Size | Jaw resembles the cube | Jaw resembles the hexagon | Table, cube / hexagon |
+|---|---|---|---|
+| 140 | 0.53 | 0.33 | 0.28 / 0.26 |
+| 224 | 0.50 | 0.37 | 0.25 / 0.22 |
+| 280 | 0.51 | 0.40 | 0.23 / 0.19 |
+
+Like for like, the orange jaw resembles the orange cube at about 0.5 at every size, and the blue hexagon
+at 0.33-0.40. Size does not change the cube's figure (the 0.33 at 280 in the earlier snap was particular
+to that pose). The jaw stays above the table's level for the hexagon too, so colour is not the whole of it.
+Not yet covered: the hexagon between the jaws.
