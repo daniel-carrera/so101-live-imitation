@@ -25,7 +25,7 @@ import torch
 
 from live_imitation.buffer import EpisodeData, training_ticks
 from live_imitation.cloud import wire
-from live_imitation.resnet_policy import ResNetPolicy
+from live_imitation.resnet_policy import make_policy
 
 
 def cloud_address(value: str | None = None) -> tuple[str, int] | None:
@@ -104,8 +104,8 @@ class CloudTrainer:
             raise ValueError("LI_CLOUD_TOKEN is not set: the learner will not accept the connection")
 
         # Two copies: plans run on `infer_policy` while new weights are written into `_standby`, then they swap.
-        self.infer_policy = ResNetPolicy(arch).to(device).eval()
-        self._standby = ResNetPolicy(arch).to(device).eval()
+        self.infer_policy = make_policy(arch).to(device).eval()
+        self._standby = make_policy(arch).to(device).eval()
         for p in list(self.infer_policy.parameters()) + list(self._standby.parameters()):
             p.requires_grad_(False)
         self.buffer_view = _BufferView()

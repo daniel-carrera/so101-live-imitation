@@ -18,7 +18,7 @@ from pathlib import Path
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from live_imitation.resnet_policy import ResNetPolicy  # noqa: E402
+from live_imitation.resnet_policy import make_policy  # noqa: E402
 
 
 def sync(dev: torch.device) -> None:
@@ -31,7 +31,7 @@ def sync(dev: torch.device) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("what", choices=["train", "plan"])
-    ap.add_argument("--arch", default="resnet34", choices=["resnet34", "tiny"])
+    ap.add_argument("--arch", default="resnet34", choices=["resnet34", "tiny", "paper34", "paper_tiny"])
     ap.add_argument("--batch", type=int, default=960)
     ap.add_argument("--steps", type=int, default=60)
     ap.add_argument("--device", default="auto", help="auto: cuda, else mps for 'plan', else cpu")
@@ -39,11 +39,11 @@ def main() -> None:
     if args.device == "auto":
         args.device = "cuda" if torch.cuda.is_available() else ("mps" if args.what == "plan" and torch.backends.mps.is_available() else "cpu")
     dev = torch.device(args.device)
-    pol = ResNetPolicy(args.arch).to(dev)
+    pol = make_policy(args.arch).to(dev)
     name = torch.cuda.get_device_name(0) if dev.type == "cuda" else str(dev)
 
     if args.what == "train":
-        amp = dev.type == "cuda"
+        amp = dev.type == "cuda" and not args.arch.startswith("paper")
         if amp:
             torch.backends.cudnn.benchmark = True
         opt = torch.optim.Adam(pol.parameters(), lr=3e-4)

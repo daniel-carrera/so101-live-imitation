@@ -26,13 +26,13 @@ import torch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from live_imitation.buffer import APPROVED, extract_human_chunks, training_ticks  # noqa: E402
 from live_imitation.model import CURVE_DIM  # noqa: E402
-from live_imitation.resnet_policy import ResNetPolicy  # noqa: E402
+from live_imitation.resnet_policy import make_policy  # noqa: E402
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--session", type=Path, required=True, help="folder with the session's ep_*.npz files")
-    ap.add_argument("--arch", default="resnet34", choices=["resnet34", "tiny"])
+    ap.add_argument("--arch", default="resnet34", choices=["resnet34", "tiny", "paper34", "paper_tiny"])
     ap.add_argument("--batch", type=int, default=960)
     ap.add_argument("--steps", type=int, default=20000)
     ap.add_argument("--held", type=int, nargs="*", default=[5, 10, 15, 20])
@@ -45,9 +45,10 @@ def main() -> None:
                                                              "(a folder `run_live.py --eval FOLDER --vision resnet34` can load)")
     args = ap.parse_args()
     dev = torch.device(("cuda" if torch.cuda.is_available() else "cpu") if args.device == "auto" else args.device)
-    amp = dev.type == "cuda"
+    amp = dev.type == "cuda" and not args.arch.startswith("paper")   # the paper's policy trains in full precision
     if amp:
         torch.backends.cudnn.benchmark = True
+    NOISE_DIM = 30 if args.arch.startswith("paper") else CURVE_DIM
     checks = sorted({s for s in (args.steps // 8, args.steps // 4, args.steps // 2, args.steps) if s > 0})
 
     # The ticks the live session learned from, cut into 5-slot chunks exactly as the buffer cuts them.
@@ -71,7 +72,7 @@ def main() -> None:
     def evaluate(pol) -> dict:
         pol.eval()
         torch.manual_seed(1)
-        noise = torch.randn(11, 8, CURVE_DIM, device=dev)
+        noise = torch.randn(11, 8, NOISE_DIM, device=dev)
         arm, grip, stay = [], [], []
         for i in held:
             Fi, Qi, Ci, Mi = D[i]
@@ -88,7 +89,7 @@ def main() -> None:
     results = {"session": str(args.session), "arch": args.arch, "batch": args.batch, "device": str(dev), "runs": {}}
     for seed in args.seeds:
         torch.manual_seed(seed)
-        pol = ResNetPolicy(args.arch).to(dev)
+        pol = make_policy(args.arch).to(dev)
         if args.no_jitter:
             pol.spatial_head.jitter = {k: 0.0 for k in pol.spatial_head.jitter}
         pol.lock_normalization(q2, c2, m2)

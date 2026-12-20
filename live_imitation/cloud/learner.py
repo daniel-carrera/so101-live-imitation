@@ -26,7 +26,7 @@ import torch
 
 from live_imitation.buffer import extract_human_chunks
 from live_imitation.cloud import wire
-from live_imitation.resnet_policy import ResNetPolicy
+from live_imitation.resnet_policy import make_policy
 
 HALF_ABOVE = 4096   # tensors with more numbers than this travel in half precision; the small ones (scaling) stay exact
 
@@ -83,11 +83,11 @@ class CloudLearner:
         self.batch_size, self.lr = int(batch_size), float(lr)
         self.lock_after_episodes, self.steps_per_block = int(lock_after_episodes), int(steps_per_block)
         self.out_dir = Path(out_dir) if out_dir else None
-        self.policy = ResNetPolicy(arch).to(device)
+        self.policy = make_policy(arch).to(device)
         self.buffer = FrameBuffer(capacity, device)
         self.opt = torch.optim.Adam(self.policy.spatial_head.parameters(), lr=lr)
         self.opt_planner = torch.optim.AdamW(self.policy.denoiser.parameters(), lr=lr, weight_decay=1e-4)
-        self.amp = device.type == "cuda"
+        self.amp = device.type == "cuda" and not getattr(self.policy, "full_precision", False)
         self.scaler = torch.amp.GradScaler("cuda", enabled=self.amp)
         self._model_lock = threading.Lock()
         self._ingest: queue.Queue = queue.Queue()

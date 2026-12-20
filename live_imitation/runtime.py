@@ -174,13 +174,13 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
     training_ticks(np.zeros(1, np.uint8), None, 1, cfg.learn_rule)   # an unknown rule stops the session here, not after an episode
     if cfg.review and (cfg.learn_rule != "approved" or cfg.eval_from is not None):
         raise ValueError("Reviewing episodes needs the 'approved' learning rule, and is not for evaluation")
-    if cfg.vision == "resnet34":
+    if cfg.vision in ("resnet34", "paper34"):
         address = cloud_address(cfg.cloud)
         if address is None and cfg.eval_from is None:
-            raise ValueError("--vision resnet34 trains in the cloud: set LI_CLOUD (see docs/cloud_checklist.md)")
+            raise ValueError(f"--vision {cfg.vision} trains in the cloud: set LI_CLOUD (see docs/cloud_checklist.md)")
         print(f"ResNet-34 from scratch; learner at {address[0]}:{address[1]}" if address else "ResNet-34 (evaluation, no learner needed)")
         trainer = CloudTrainer(device=device, address=address if cfg.eval_from is None else None,
-                               learn_rule=cfg.learn_rule, session=session_dir.name)
+                               learn_rule=cfg.learn_rule, session=session_dir.name, arch=cfg.vision)
         buffer = trainer.buffer_view
     else:
         print("Loading FrozenDINOv2Small (pretrained) + pre-allocating fp16 patch buffer...")
