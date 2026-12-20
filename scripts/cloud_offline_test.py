@@ -40,6 +40,9 @@ def main() -> None:
     ap.add_argument("--device", default="auto")
     ap.add_argument("--no-jitter", action="store_true", help="switch the colour jitter off (to see what it is worth)")
     ap.add_argument("--out", type=Path, default=Path("cloud_offline_test.json"))
+    ap.add_argument("--lock-first", type=int, default=2, help="training episodes that set the scaling (0 = all of them; the paper uses 10)")
+    ap.add_argument("--save", type=Path, default=None, help="folder to save the network into at every check, as step_N/policy.pt + stats.json "
+                                                             "(a folder `run_live.py --eval FOLDER --vision resnet34` can load)")
     args = ap.parse_args()
     dev = torch.device(("cuda" if torch.cuda.is_available() else "cpu") if args.device == "auto" else args.device)
     amp = dev.type == "cuda"
@@ -61,7 +64,7 @@ def main() -> None:
     train = [i for i in D if i not in args.held]
     held = [i for i in args.held if i in D]
     F, Q, C, M = (torch.cat([D[i][j] for i in train]) for j in range(4))
-    first = sorted(train)[:2]
+    first = sorted(train)[:args.lock_first] if args.lock_first > 0 else sorted(train)
     q2, c2, m2 = (torch.cat([D[i][j] for i in first]).float().cpu().numpy() for j in (1, 2, 3))
     print(f"{len(F)} training ticks from {len(train)} episodes; held out {held} ({sum(len(D[i][0]) for i in held)} ticks); device {dev}", flush=True)
 
@@ -78,6 +81,8 @@ def main() -> None:
                 arm.append(err[:, :5].mean().item()); grip.append(err[:, 5].mean().item())
                 stay.append((Qi[k][None, :5] - Ci[k][:, :5]).abs().mean().item())
         pol.train()
+        if not arm:                                          # nothing held out: this run only trains and saves
+            return {"arm_deg": float("nan"), "gripper": float("nan"), "doing_nothing_deg": float("nan"), "plans": 0}
         return {"arm_deg": float(np.mean(arm)), "gripper": float(np.mean(grip)), "doing_nothing_deg": float(np.mean(stay)), "plans": len(arm)}
 
     results = {"session": str(args.session), "arch": args.arch, "batch": args.batch, "device": str(dev), "runs": {}}
@@ -111,6 +116,13 @@ def main() -> None:
                 print(f"seed {seed} step {step:6d}: loss {r['loss']:.4f} | held-out error: arm {r['arm_deg']:.2f} deg, gripper {r['gripper']:.2f} "
                       f"(doing nothing {r['doing_nothing_deg']:.2f}; {r['plans']} plans) | {r['examples_per_s']} examples/s", flush=True)
                 args.out.write_text(json.dumps(results, indent=1) + "\n")
+                if args.save is not None:
+                    d = args.save / f"seed{seed}_step{step}"
+                    d.mkdir(parents=True, exist_ok=True)
+                    torch.save({"model_state_dict": pol.state_dict(), "arch": args.arch, "grad_steps": step, "weights_version": step // 5,
+                                "stats_locked": True, "batch_size": args.batch, "lr": 3e-4}, d / "policy.pt")
+                    stats = {"stats_locked": True, **{k: getattr(pol, k).cpu().tolist() for k in ("q_mean", "q_std", "a_mean", "a_std", "c_mean", "c_std")}}
+                    (d / "stats.json").write_text(json.dumps(stats, indent=2) + "\n")
     print(f"written: {args.out}")
 
 
