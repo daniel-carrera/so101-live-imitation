@@ -138,9 +138,14 @@ class TakeoverStateMachine:
         self.hold_follower_q = (
             np.asarray(hold_cmd_q, dtype=np.float32).copy() if hold_cmd_q is not None else fq
         )
+        # The leader's arm joints go to where the follower physically is. Its gripper goes to the grip
+        # the follower is being told to make: with an object in the jaws the physical position is only
+        # the object's width, and handing that over would drop the squeeze the moment the person takes over.
+        leader_target = fq.copy()
+        leader_target[GRIPPER_IDX] = self.hold_follower_q[GRIPPER_IDX]
         self.ramp = CosineSyncRamp(
             start_q=leader_q,
-            target_q=fq,
+            target_q=leader_target,
             speed_dps=self.sync_speed_dps,
         )
         self.sync_started_at = now

@@ -69,6 +69,25 @@ def test_takeover_state_machine_full_cycle() -> None:
     assert sm.mode == ControlMode.AUTO
 
 
+def test_takeover_hands_over_the_commanded_grip() -> None:
+    """Holding a cube: the jaws sit at the cube's width, the command is a firm squeeze. The leader's
+    gripper must be brought to the squeeze, the arm joints to where the follower physically is."""
+    sm = TakeoverStateMachine(sync_speed_dps=65.0, align_tol_deg=5.0)
+    fq = np.array([15.0, -35.0, 45.0, 10.0, -85.0, 14.6], dtype=np.float32)      # physical: cube's width
+    cmd = np.array([15.5, -36.5, 43.0, 10.0, -85.0, 3.0], dtype=np.float32)      # commanded: firm squeeze
+    lq = np.array([-5.0, -100.0, 95.0, -95.0, -85.0, 60.0], dtype=np.float32)
+
+    sm.request_sync(fq, lq, now=0.0, hold_cmd_q=cmd)
+    np.testing.assert_allclose(sm.ramp.target_q[:5], fq[:5], atol=1e-5)
+    assert abs(float(sm.ramp.target_q[5]) - 3.0) < 1e-5
+    np.testing.assert_allclose(sm.hold_follower_q, cmd, atol=1e-5)   # the follower keeps its command meanwhile
+
+    # No command known yet (start of a session): everything goes to the physical position, as before.
+    sm.exit_to_auto()
+    sm.request_sync(fq, lq, now=0.0)
+    np.testing.assert_allclose(sm.ramp.target_q, fq, atol=1e-5)
+
+
 def test_relative_clamp_and_gripper_bounds() -> None:
     present = np.array([0.0, -50.0, 50.0, 0.0, 0.0, 95.0], dtype=np.float32)
     target = np.array([40.0, -90.0, 55.0, -25.0, 10.0, 108.0], dtype=np.float32)
@@ -157,6 +176,7 @@ if __name__ == "__main__":
     test_cosine_sync_ramp_endpoints_and_monotonic()
     test_cosine_sync_ramp_zero_when_already_aligned()
     test_takeover_state_machine_full_cycle()
+    test_takeover_hands_over_the_commanded_grip()
     test_relative_clamp_and_gripper_bounds()
     test_chunk_executor_smooth_selection()
     test_one_tick_early_prefetch_matches_paper_schedule()
