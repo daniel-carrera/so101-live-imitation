@@ -105,10 +105,14 @@ def live_episodes(session_dir: Path, hz: float = 20.0) -> list[dict]:
         with np.load(path) as z:
             effort = human_effort(z["human"], hz)      # only this array is read, not the pictures
             has_gripper = "loads_pct" in z.files
+            review_s = round(float(z["review_s"]), 1) if "review_s" in z.files else None
+            learn_s = round(float(z["learn"].sum()) / hz, 1) if "learn" in z.files else None
+            network_s = round(float((z["learn"] & (1 - z["human"])).sum()) / hz, 1) if "learn" in z.files else None
         grasp = episode_grasp(path) if has_gripper else {"stage": None, "holds": []}
         planned = spots.get(episode_id) or {}
         rows.append({"episode_id": episode_id, "outcome_y": int(m.group(2)), "spot": planned.get("name"),
-                     "role": planned.get("role"), **effort, "grasps": len(grasp["holds"]), "grasp_stage": grasp["stage"],
+                     "role": planned.get("role"), **effort, "review_seconds": review_s, "learned_seconds": learn_s,
+                     "learned_network_seconds": network_s, "grasps": len(grasp["holds"]), "grasp_stage": grasp["stage"],
                      "grasps_lost": sum(h["ended"] == LOST for h in grasp["holds"])})
     return rows
 
@@ -127,6 +131,8 @@ def effort_summary(rows: list[dict], demonstrations: int = 2) -> dict:
     lengths = [s for r in live for s in r["takeover_seconds"]]
     successes = sum(r["outcome_y"] for r in live)
     correction = round(sum(r["human_seconds"] for r in live), 1)
+    reviewed = [r for r in live if r.get("review_seconds") is not None]
+    review = round(sum(r["review_seconds"] for r in reviewed), 1)
     return {
         "episodes": len(rows),
         "demonstration_episodes": len(demos),
@@ -135,6 +141,12 @@ def effort_summary(rows: list[dict], demonstrations: int = 2) -> dict:
         "live_successes": successes,
         "correction_seconds": correction,
         "correction_seconds_per_success": round(correction / successes, 1) if successes else None,
+        # Time spent marking episodes in the review window: human effort too, counted beside the driving.
+        "reviewed_episodes": len(reviewed),
+        "review_seconds": review,
+        "review_seconds_median": round(float(np.median([r["review_seconds"] for r in reviewed])), 1) if reviewed else None,
+        "human_seconds_per_success": round((correction + review) / successes, 1) if successes else None,
+        "learned_network_seconds": round(sum(r["learned_network_seconds"] or 0 for r in reviewed), 1),
         "live_seconds": round(sum(r["seconds"] for r in live), 1),
         "human_share_live": round(correction / max(1e-9, sum(r["seconds"] for r in live)), 3) if live else None,
         "takeovers": len(lengths),

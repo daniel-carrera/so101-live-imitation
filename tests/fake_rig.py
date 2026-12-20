@@ -127,6 +127,35 @@ class FakeMic:
     def consume_trigger(self) -> bool: return False
 
 
+class FakeReviewWindow:
+    """Stands in for the review window: after a quarter of a second it 'confirms', having also marked the
+    first five ticks the network drove."""
+    reviewed: list[int] = []         # shared, so a test can read which episodes were reviewed
+
+    def __init__(self) -> None:
+        self._job, self._polls = None, 0
+
+    def start(self) -> None:
+        FakeReviewWindow.reviewed = []
+
+    def review(self, job_id, images, human, learn, holding=None, label="", hz=20.0) -> None:
+        marks = np.asarray(learn, dtype=np.uint8).copy()
+        marks[np.flatnonzero(np.asarray(human) == 0)[:5]] = 1
+        self._job, self._polls = {"id": job_id, "learn": marks, "seconds": 4.0}, 0
+
+    def poll(self):
+        if self._job is None:
+            return None
+        self._polls += 1
+        if self._polls < 5:
+            return None
+        job, self._job = self._job, None
+        FakeReviewWindow.reviewed.append(job["id"])
+        return job
+
+    def close(self) -> None: ...
+
+
 class FakeViewer:
     """Keeps every banner the loop would have shown in the camera window."""
 

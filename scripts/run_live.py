@@ -46,6 +46,8 @@ def main() -> None:
     p.add_argument("--learn", choices=["human_success", "approved"], default="human_success",
                    help="What the network learns from: your driving in successful episodes (default, the baseline rule), "
                         "or 'approved': your driving plus the network's driving you approve with 'k', in any episode")
+    p.add_argument("--review", action="store_true",
+                   help="After each episode, replay it in a window and mark with the mouse what to learn from (uses --learn approved)")
     p.add_argument("--purpose", default=None, help="What this session is for, e.g. demos, baseline, eval (kept in the session's manifest)")
     p.add_argument("--note", default="", help="A line about this session, kept in its manifest")
     args = p.parse_args()
@@ -66,7 +68,8 @@ def main() -> None:
         show_view=not args.no_view,
         layout_path=None if args.no_guide else args.layout,
         snapshot_every=args.snapshot_every,
-        learn_rule=args.learn,
+        learn_rule="approved" if args.review else args.learn,
+        review=args.review,
         eval_from=args.eval,
         tries_per_spot=args.tries,
         time_limit_s=args.time_limit,

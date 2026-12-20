@@ -17,18 +17,20 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from live_imitation.buffer import CachedPatchBuffer, EpisodeArchiver, training_ticks
+from live_imitation.buffer import CachedPatchBuffer, EpisodeArchiver, EpisodeData, training_ticks
 from live_imitation.cameras import DualCameraRig, discover_macos_cameras
 from live_imitation.evaluation import (
     NOT_JUDGED, EvalLog, EvalPlan, JudgeWorker, Try, Verdict, evaluated_name, read_tries, summarize, task_rule,
 )
 from live_imitation.model import CURVE_DIM, FrozenDINOv2Small
+from live_imitation.grasp import find_holds
 from live_imitation.guide_window import GuideWindow
 from live_imitation.placement import Layout, SpotPlan
 from live_imitation.session_io import EpisodeRecorder, episode_record, session_summary
 from live_imitation.session_manifest import describe, finish_manifest, write_manifest
 from live_imitation.table_objects import EMPTY_TABLE_PICTURE, EpisodeTableLog
 from live_imitation.trainer import CooperativeMPSTrainer
+from live_imitation.trimmer import ReviewWindow
 from live_imitation.robot import (
     ChunkExecutor,
     ControlMode,
@@ -69,6 +71,7 @@ class LiveSessionConfig:
     show_view: bool = True
     layout_path: Path | None = None  # placement layout; None = no placement guide
     learn_rule: str = "human_success"   # or "approved": also learn from network driving approved with 'k' (buffer.training_ticks)
+    review: bool = False                # after each episode, mark in a replay window what to learn from (needs learn_rule "approved")
     keep_trim_s: float = 0.5            # un-keep this much before each tap-off or takeover (reaction time)
     snapshot_every: int = 5        # save the network after every this many episodes (0 = only at the end)
     eval_from: Path | None = None  # a saved session to test: its network is loaded, frozen, and tried with no help
@@ -168,6 +171,8 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
     buffer = CachedPatchBuffer(capacity=cfg.buffer_capacity, grid_size=10, device=device)
     buffer.learn_rule = cfg.learn_rule
     training_ticks(np.zeros(1, np.uint8), None, 1, cfg.learn_rule)   # an unknown rule stops the session here, not after an episode
+    if cfg.review and (cfg.learn_rule != "approved" or cfg.eval_from is not None):
+        raise ValueError("Reviewing episodes needs the 'approved' learning rule, and is not for evaluation")
     trainer = CooperativeMPSTrainer(
         encoder=encoder,
         buffer=buffer,
@@ -245,6 +250,39 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
     approved = cfg.learn_rule == "approved" and cfg.eval_from is None   # the 'k' key is live
     keeping = False                                                      # 'k' is on: network-driven ticks are being kept
     keep_trim_ticks = int(round(cfg.keep_trim_s * cfg.hz))
+    review_win: ReviewWindow | None = None
+    if cfg.review:
+        review_win = ReviewWindow()
+        review_win.start()
+    in_review: tuple[EpisodeData, dict] | None = None   # an episode (and its summary line) the person is still marking
+
+    def to_learner(ep: EpisodeData) -> None:
+        archiver.submit(ep)
+        # Before the network exists only successful demonstrations count; after that the learning rule decides.
+        if eval_plan is None and (ep.outcome_y == 1 or (approved and trainer.stats_locked)):
+            trainer.submit_episode(ep)
+
+    def open_review(ep: EpisodeData) -> None:
+        holding = np.zeros(len(ep.human), dtype=np.uint8)
+        for hold in find_holds(ep.states[:, 5], ep.actions[:, 5], ep.loads_pct[:, 5], cfg.hz):
+            holding[int(hold.start_s * cfg.hz):int(hold.end_s * cfg.hz)] = 1
+        marks = training_ticks(ep.human, ep.keep, ep.outcome_y, cfg.learn_rule)
+        label = f"Episode {ep.episode_id} ({'success' if ep.outcome_y == 1 else 'failed'})"
+        # Copying the episode's pictures takes tens of ms: on its own thread, so the loop does not wait.
+        threading.Thread(target=review_win.review, args=(ep.episode_id, ep.images, ep.human, marks, holding, label, cfg.hz),
+                         name="open-review", daemon=True).start()
+
+    def close_review(result: dict | None) -> None:
+        """The person confirmed their marks (or the session is ending: then the episode goes in unreviewed)."""
+        nonlocal in_review
+        ep, meta = in_review
+        in_review = None
+        if result is not None:
+            ep.learn, ep.review_s = np.asarray(result["learn"], dtype=np.uint8), float(result["seconds"])
+            meta["review_s"], meta["learn_steps"] = ep.review_s, int(ep.learn.sum())
+            log_event(f"Ep {ep.episode_id} reviewed in {ep.review_s:.0f} s: learning from {ep.learn.sum() / cfg.hz:.1f} s "
+                      f"({(ep.learn & (1 - ep.human)).sum() / cfg.hz:.1f} s of it the network's) — 'n'=next")
+        to_learner(ep)
     limit_ticks = int(round(cfg.time_limit_s * cfg.hz))
     snapshot_threads: list[threading.Thread] = []
     try_ended: dict | None = None  # evaluation: a try that is over and waits for the arm to be home and the table judged
@@ -294,7 +332,7 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
             log_event(f"KEEP off ({why}): {sum(rec.keep)} ticks kept so far" + (f", last {dropped} dropped" if dropped else ""))
 
     def commit_episode(outcome_y: int) -> None:
-        nonlocal in_episode
+        nonlocal in_episode, in_review
         stop_keeping("episode ended", trim=False)   # a failed ending drops the whole last stretch: buffer.training_ticks
         trainer.resume()
         rig.disable_leader_torque()
@@ -304,15 +342,18 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
 
         ep = rec.finish(episode_id, outcome_y)
         if ep is not None:
-            archiver.submit(ep)
-            # Before the network exists only successful demonstrations count; after that the learning rule decides.
-            if eval_plan is None and (outcome_y == 1 or (approved and trainer.stats_locked)):
-                trainer.submit_episode(ep)
             meta = episode_record(ep, grad_steps=trainer.grad_steps, buffer_frames=buffer.size)
+            if review_win is not None and trainer.stats_locked:   # the network drove: the person marks what to learn from first
+                in_review = (ep, meta)
+                open_review(ep)
+            else:
+                to_learner(ep)
             episodes_meta.append(meta)
             tag = "SUCCESS y=1 -> learner" if outcome_y == 1 else "FAIL y=0 -> archived"
             if eval_plan is not None:
                 tag = "evaluation try -> archived, not learned from"
+            if in_review is not None:
+                tag = ("SUCCESS" if outcome_y == 1 else "FAIL") + " -> REVIEW WINDOW: mark what to learn from, then ENTER"
             log_event(
                 f"Ep {episode_id} SAVED ({tag}, h1={meta['h1_steps']}/{meta['steps']}, max_load={meta['arm_max_load_pct']:.0f}%, "
                 f"max_curr={meta['arm_max_current_ma']:.0f}mA, max_err={meta['arm_max_track_err_deg']:.1f}°) — 'g'=Home, 'n'=next"
@@ -388,6 +429,8 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
                     if ch in ("q", "Q"):
                         if in_episode:
                             commit_episode(outcome_y=0)
+                        if in_review is not None:
+                            close_review(None)
                         stop_now = True
                     elif ch == " " and eval_plan is not None and in_episode:
                         end_try("stopped", None, follower_q, t_start)  # no takeovers in evaluation: SPACE stops the try
@@ -422,6 +465,8 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
                         if ch in ("n", "N", "\n", "\r") and eval_plan is not None and (try_ended is not None or eval_plan.finished):
                             log_event("Wait: the last try is still being judged" if try_ended is not None
                                       else "All tries are done: press 'q' to save and quit")
+                        elif ch in ("n", "N", "\n", "\r") and in_review is not None:
+                            log_event("Finish the review first: mark what to learn from, then ENTER in the review window")
                         elif ch in ("n", "N", "\n", "\r"):
                             going_home_ramp = None
                             rig.disable_leader_torque()
@@ -637,6 +682,10 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
                     viewer.publish(pair_u8, v_mode, v_banner, telemetry)
                 if guide_win is not None and not in_episode:
                     guide_win.show(cams.front.latest().raw_bgr, shown_plan.number)
+                if in_review is not None:
+                    reviewed = review_win.poll()
+                    if reviewed is not None and reviewed["id"] == in_review[0].episode_id:
+                        close_review(reviewed)
 
                 # Periodic 5s heartbeat in Terminal ONLY while actively training (never spams!)
                 if trainer.stats_locked and eval_plan is None and (t_start - last_train_log_ts) >= 5.0:
@@ -660,10 +709,14 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
             saver.join(timeout=10.0)
         trainer.stop()
         trainer.save_checkpoint(session_dir)
+        if in_review is not None:          # the session ended mid-review (Ctrl-C or an error): the episode is still saved
+            archiver.submit(in_review[0])
         archiver.close()
         table_log.close()
         if judge_worker is not None:
             judge_worker.close()
+        if review_win is not None:
+            review_win.close()
         if guide_win is not None:
             guide_win.close()
         if viewer is not None:

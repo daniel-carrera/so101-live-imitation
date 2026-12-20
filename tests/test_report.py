@@ -97,6 +97,18 @@ def test_live_episodes_and_effort_summary():
         assert s["correction_seconds"] == 12.5 and s["correction_seconds_per_success"] == 4.2     # 5 + 2.5 + 0 + 5 s over 3 successes
         assert s["takeovers"] == 4 and s["takeover_seconds_median"] == 3.2 and s["episodes_without_takeover"] == 1
         assert s["human_share_live"] == round(12.5 / 35.0, 3)
+        assert s["reviewed_episodes"] == 0 and s["review_seconds"] == 0 and s["human_seconds_per_success"] == 4.2
+
+
+def test_review_time_counts_as_human_effort():
+    rows = [{"episode_id": i, "outcome_y": 1, "human_seconds": 10.0, "seconds": 10.0, "takeovers": 1, "takeover_seconds": [10.0]} for i in (1, 2)]
+    rows += [{"episode_id": 3, "outcome_y": 1, "human_seconds": 4.0, "seconds": 20.0, "takeovers": 1, "takeover_seconds": [4.0],
+              "review_seconds": 6.0, "learned_network_seconds": 5.5},
+             {"episode_id": 4, "outcome_y": 0, "human_seconds": 2.0, "seconds": 20.0, "takeovers": 1, "takeover_seconds": [2.0],
+              "review_seconds": 9.0, "learned_network_seconds": 1.5}]
+    s = effort_summary(rows, demonstrations=2)
+    assert s["reviewed_episodes"] == 2 and s["review_seconds"] == 15.0 and s["review_seconds_median"] == 7.5
+    assert s["correction_seconds_per_success"] == 6.0 and s["human_seconds_per_success"] == 21.0 and s["learned_network_seconds"] == 7.0
 
 
 def test_a_failed_first_episode_is_not_a_demonstration():

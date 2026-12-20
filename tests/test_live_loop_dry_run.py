@@ -24,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import live_imitation.runtime as runtime
-from fake_rig import START_Q, FakeCameras, FakeKeyboard, FakeMic, FakeRig, FakeViewer, Script
+from fake_rig import START_Q, FakeCameras, FakeKeyboard, FakeMic, FakeReviewWindow, FakeRig, FakeViewer, Script
 
 # One list of keys per tick (20 ticks a second). n = start, SPACE = take over / hand back, w = success, q = quit.
 SCRIPT = Script(
@@ -50,6 +50,7 @@ KEEP_SCRIPT = Script(
         230: "n", 250: "k", 290: "k",              # episode 3: kept for 2 s, tapped off (last 0.5 s dropped) ...
         300: "k", 330: " ", 350: " ",              # ... kept again until a takeover (last 0.5 s dropped) ...
         372: " ", 380: "k", 400: "w",              # ... handed back, kept to the end, success
+        402: "n",                                  # refused: episode 3 is still in the review window
         410: "n", 420: "k", 440: "k",              # episode 4: a kept stretch that was tapped off ...
         450: "k", 470: "f",                        # ... and one still going when the episode failed
         475: "q",
@@ -80,12 +81,23 @@ def check_keep(summary: dict, rig: FakeRig, session: Path) -> None:
     assert runs(learned) == [r4[0]], runs(learned)
     print(f"ok  episode 4 failed: its tapped-off stretch ({r4[0][1]} ticks) is learned from, the one that ran into the failure is not")
 
+    # The review (a stand-in here) opened with those marks and added the first five network-driven ticks of each episode.
+    assert FakeReviewWindow.reviewed == [3, 4] and "learn" not in np.load(session / "ep_0001_y1.npz").files
+    for z, y in ((ep3, 1), (ep4, 0)):
+        opened = training_ticks(z["human"], z["keep"], y, APPROVED)
+        extra = np.zeros_like(opened)
+        extra[np.flatnonzero(z["human"] == 0)[:5]] = 1
+        assert (z["learn"] == (opened | extra)).all() and float(z["review_s"]) == 4.0
+    assert 58 <= len(k4) <= 62, len(k4)          # episode 4 began at the second 'n': the first was refused mid-review
+    assert summary["episodes"][2]["review_s"] == 4.0 and summary["episodes"][2]["learn_steps"] == int(ep3["learn"].sum())
+    print("ok  episodes 3 and 4 waited for the review, 'n' was refused meanwhile, and the review's marks were saved with them")
+
     assert summary["success_episodes"] == 4      # here: episodes that added training ticks, the failed one included
-    expected = sum(int(training_ticks(z["human"], z["keep"], int(z["outcome_y"]), APPROVED).sum())
+    expected = sum(int(training_ticks(z["human"], z["keep"], int(z["outcome_y"]), APPROVED, z["learn"] if "learn" in z.files else None).sum())
                    for z in (np.load(f) for f in sorted(session.glob("ep_*.npz"))))
     assert summary["buffer_frames_D_H"] == expected, (summary["buffer_frames_D_H"], expected)
     assert summary["episodes"][2]["kept_steps"] == int(k3.sum())
-    print(f"ok  the training buffer holds exactly the approved ticks ({expected}: the person's driving plus the kept stretches)")
+    print(f"ok  the training buffer holds exactly the reviewed marks ({expected} ticks)")
 
     shown = FakeViewer.banners
     assert any("KEEPING the network's driving" in b for b in shown) and any(b.endswith("'k'=KEEP") for b in shown)
@@ -123,6 +135,7 @@ def run(script: Script = SCRIPT, **settings) -> tuple[dict, FakeRig, Path]:
         "MicVoiceTrigger": FakeMic,
         "RawKeyboard": lambda: FakeKeyboard(script),
         "NetViewDisplay": FakeViewer,
+        "ReviewWindow": FakeReviewWindow,
     }
     saved = {name: getattr(runtime, name) for name in patches}
     session_root = Path(tempfile.mkdtemp(prefix="dry_run_"))
@@ -251,7 +264,7 @@ if __name__ == "__main__":
     print("live loop dry run passed\n")
     assert not any("KEEP" in b for b in FakeViewer.banners)      # the baseline rule shows no 'k' key
     FakeViewer.banners.clear()
-    k_summary, k_rig, k_session = run(KEEP_SCRIPT, learn_rule="approved", snapshot_every=0)
+    k_summary, k_rig, k_session = run(KEEP_SCRIPT, learn_rule="approved", review=True, snapshot_every=0)
     print("\n--- checks: learning from approved driving ---")
     check_keep(k_summary, k_rig, k_session)
     shutil.rmtree(k_session.parent, ignore_errors=True)

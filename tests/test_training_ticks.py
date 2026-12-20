@@ -42,6 +42,13 @@ def test_a_stretch_still_going_when_the_episode_fails_is_left_out():
     assert training_ticks(bits("1111"), None, 0, APPROVED).sum() == 0 and len(training_ticks(bits(""), None, 0, APPROVED)) == 0
 
 
+def test_a_reviewed_episode_uses_the_persons_marks_as_they_are():
+    marks = bits("111 000 0000 11")
+    assert (training_ticks(HUMAN, KEEP_, 1, APPROVED, learn=marks) == marks).all()
+    assert (training_ticks(HUMAN, KEEP_, 0, APPROVED, learn=marks) == marks).all()      # failed, and its ending was marked on purpose
+    assert (training_ticks(HUMAN, KEEP_, 1, HUMAN_SUCCESS, learn=marks) == HUMAN).all()  # the baseline rule ignores reviews
+
+
 def test_an_unknown_rule_is_refused():
     try:
         training_ticks(HUMAN, KEEP_, 1, "everything")

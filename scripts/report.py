@@ -272,6 +272,10 @@ def main() -> None:
         print(f"  Corrections while the network drove: {e['correction_seconds']} s over {e['live_episodes']} episodes "
               f"({e['takeovers']} takeovers, typical {e['takeover_seconds_median']} s, {e['episodes_without_takeover']} episodes with none)")
         print(f"  Human control per success: {e['correction_seconds_per_success']} s   share of live time: {e['human_share_live']}")
+        if e["reviewed_episodes"]:
+            print(f"  Reviews: {e['review_seconds']} s over {e['reviewed_episodes']} episodes (typical {e['review_seconds_median']} s), "
+                  f"adding {e['learned_network_seconds']} s of the network's own driving to learn from")
+            print(f"  Human time per success, driving plus reviewing: {e['human_seconds_per_success']} s")
     for point in report["learning_curve"]:
         parts = [f"{role} {point[role]['successes']}/{point[role]['tries']}" for role in ("practice", "test") if role in point]
         print(f"  After {point['after_episode']} episodes, no help: {', '.join(parts)}")
