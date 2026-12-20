@@ -69,14 +69,14 @@ case "$cmd" in
     echo "--- download of 50 MB through SSH"; s=$(date +%s); remote "dd if=/dev/zero bs=1M count=50 2>/dev/null" > /dev/null; e=$(date +%s); echo "$((e - s)) s  (about $((400 / (e - s + 1))) Mbit/s or more)" ;;
   push)
     remote "mkdir -p '$REMOTE_DIR'"
-    tar -C "$REPO" --exclude '__pycache__' -czf - live_imitation scripts tests config/layouts | remote "tar -xzf - -C '$REMOTE_DIR'"
+    COPYFILE_DISABLE=1 tar -C "$REPO" --no-xattrs --exclude '__pycache__' --exclude '._*' -czf - live_imitation scripts tests config/layouts | remote "tar --no-same-owner -xzf - -C '$REMOTE_DIR'"
     remote "cd '$REMOTE_DIR' && umask 077 && printf '%s' '$LI_CLOUD_TOKEN' > .token && python3 -c 'import numpy' 2>/dev/null || pip install -q numpy"
     echo "Code copied to $REMOTE_DIR" ;;
   push-session)
     name="${1:?which session? e.g. 20261219_160803}"; src="${SESSIONS:-./results/sessions}/$name"
     [ -d "$src" ] || { echo "No such session: $src"; exit 1; }
     remote "mkdir -p '$REMOTE_DIR/sessions/$name'"
-    (cd "$src" && tar -cf - ep_*.npz) | remote "tar -xf - -C '$REMOTE_DIR/sessions/$name'"
+    (cd "$src" && COPYFILE_DISABLE=1 tar --no-xattrs -cf - ep_*.npz) | remote "tar --no-same-owner -xf - -C '$REMOTE_DIR/sessions/$name'"
     remote "ls '$REMOTE_DIR/sessions/$name' | wc -l; du -sh '$REMOTE_DIR/sessions/$name'" ;;
   bench)
     remote "cd '$REMOTE_DIR' && python3 scripts/cloud_bench.py train" ;;
