@@ -91,3 +91,16 @@ this note use the old one-patch measure and should be read as rough.
 - For the cube, going from 140 to 224 lowers the jaw's resemblance (0.57 to 0.47) and the table's (0.39 to 0.31).
 - With the cube between the jaws, a larger size makes the jaws look MORE like the cube, not less.
 - Single pictures per case. These describe what the network is given, not whether it grasps better.
+
+## Hexagon between the jaws (`hexagon_in_jaws`; `cube_in_jaws` as it is on disk now)
+Same steadier measure.
+
+| Size | Jaws resemble the cube in them | Jaws resemble the hexagon in them | Table: cube / hexagon |
+|---|---|---|---|
+| 140 | 0.56 | 0.53 | 0.32 / 0.29 |
+| 224 | 0.58 | 0.58 | 0.31 / 0.22 |
+| 280 | 0.60 | 0.58 | 0.29 / 0.21 |
+
+A blue object in orange jaws scores the same as an orange one. So in the grip neither colour nor size
+separates object from jaws: DINOv2's patches there describe "jaws holding something" as one thing. The
+hexagon's only consistent gain is a cleaner table background at 224 and 280.
