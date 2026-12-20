@@ -1,0 +1,30 @@
+# 13 · DINOv2 on the wrist view at 140, 224 and 280 pixels
+
+**Question (Daniel, 19 Dec 2026):** the arm gets near the cube but fails the grasp. Is 140 pixels too coarse
+for the close-in view? Show the comparison.
+
+**Code and data:** `main` at `a1f01b0`. Three wrist frames from evaluation `20261219_204036`, try 5.
+
+**Limit of this test:** recordings are stored at 140 only, so the 224 and 280 pictures are the same pixels
+enlarged. This shows what a finer patch grid does on its own. A sharper picture would add to it, and that
+needs full-size wrist snaps taken with the arm near the cube (the existing snaps were taken at Home, where
+the cube is not in the wrist view at all).
+
+`sizes.py` writes `dino_sizes_wrist.png`: each patch coloured by how much it resembles the cube's own patch.
+
+| Frame | Size | Patches the cube is on | Patches it fills over half of | Jaw patches resemble the cube | Table |
+|---|---|---|---|---|---|
+| Far | 140 | 4 | 1 | 0.47 | 0.40 |
+| Far | 224 | 7 | 2 | 0.32 | 0.27 |
+| Far | 280 | 8 | 6 | 0.32 | 0.23 |
+| Halfway | 140 | 6 | 2 | 0.50 | 0.28 |
+| Halfway | 224 | 15 | 7 | 0.47 | 0.27 |
+| Halfway | 280 | 20 | 13 | 0.43 | 0.22 |
+| Just ahead of the jaws | 140 | 15 | 6 | 0.57 | 0.31 |
+| Just ahead of the jaws | 224 | 33 | 16 | 0.43 | 0.23 |
+| Just ahead of the jaws | 280 | 49 | 22 | 0.51 | 0.23 |
+
+**Reading:** at 140 the cube is a blob two or three patches across whose edge blurs into the jaw; at 224 and
+280 its outline and the gap to the jaw are drawn in several patches. The jaw resembles the cube at every
+size (both are orange), a little less at the larger sizes. Three frames from one try; not a test of whether
+the policy grasps better.
