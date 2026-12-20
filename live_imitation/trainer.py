@@ -50,6 +50,7 @@ class CooperativeMPSTrainer:
         device: torch.device,
         batch_size: int = 256,
         lr: float = 3e-4,
+        head_lr_scale: float = 1.0,
         lock_after_episodes: int = 2,
         steps_per_publish: int = 5,
         grad_clip_norm: float = 10.0,
@@ -59,6 +60,7 @@ class CooperativeMPSTrainer:
         self.device = device
         self.batch_size = int(batch_size)
         self.lr = float(lr)
+        self.head_lr_scale = float(head_lr_scale)
         self.lock_after_episodes = int(lock_after_episodes)
         self.steps_per_publish = int(steps_per_publish)
         self.grad_clip_norm = float(grad_clip_norm)
@@ -68,7 +70,14 @@ class CooperativeMPSTrainer:
         for p in self.infer_policy.parameters():
             p.requires_grad_(False)
 
-        self.optimizer = torch.optim.Adam(self.train_policy.parameters(), lr=self.lr)
+        # Two groups so the head can learn at its own rate: head_lr_scale 1.0 is the same as one group.
+        # (Offline, 2026-12-19: the head loses the cube's position as it trains; at 0.1 it keeps most of it.)
+        head = list(self.train_policy.spatial_head.parameters())
+        planner = list(self.train_policy.denoiser.parameters())
+        assert len(head) + len(planner) == len(list(self.train_policy.parameters())), "a trainable part is in neither group"
+        self.optimizer = torch.optim.Adam(
+            [{"params": head, "lr": self.lr * self.head_lr_scale}, {"params": planner, "lr": self.lr}]
+        )
 
         # Cooperative Metal gate: main thread requests pause -> trainer drains Metal & yields.
         self._pause_requested = threading.Event()
@@ -107,7 +116,11 @@ class CooperativeMPSTrainer:
         ckpt = torch.load(Path(session_dir) / "policy.pt", map_location=self.device)
         with self._gpu_lock:
             self.train_policy.load_state_dict(ckpt["model_state_dict"], strict=True)
-            self.optimizer.load_state_dict(ckpt["optimizer_state_dict"])
+            saved_opt = ckpt["optimizer_state_dict"]
+            if len(saved_opt["param_groups"]) == len(self.optimizer.param_groups):
+                self.optimizer.load_state_dict(saved_opt)
+            else:   # saved before the head had its own group: the network loads, the optimizer starts fresh
+                print("Note: the saved optimizer has a different layout and was not loaded (only matters for further training).")
             self.grad_steps = int(ckpt["grad_steps"])
             self.stats_locked = bool(ckpt["stats_locked"])
         self._publish_weights()
@@ -267,6 +280,7 @@ class CooperativeMPSTrainer:
                     "stats_locked": self.stats_locked,
                     "batch_size": self.batch_size,
                     "lr": self.lr,
+                    "head_lr_scale": self.head_lr_scale,
                 },
                 out_dir / "policy.pt",
             )

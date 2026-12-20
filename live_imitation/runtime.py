@@ -59,6 +59,7 @@ class LiveSessionConfig:
     hz: float = 20.0
     batch_size: int = 256
     lr: float = 3e-4
+    head_lr_scale: float = 1.0          # the head's learning rate as a share of lr (0.1 = ten times slower than the planner)
     lock_after_episodes: int = 2
     buffer_capacity: int = 16000
     max_step_deg: float = 15.0
@@ -119,7 +120,7 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
 
     device = torch.device("mps" if torch.backends.mps.is_available() else "cpu")
     print(f"=== SO-101 LIVE IMITATION SESSION ({ts_name}) ===")
-    print(f"Device: {device} | batch_size={cfg.batch_size} | N_lock={cfg.lock_after_episodes} | lr={cfg.lr}")
+    print(f"Device: {device} | batch_size={cfg.batch_size} | N_lock={cfg.lock_after_episodes} | lr={cfg.lr} | head lr x{cfg.head_lr_scale:g}")
 
     # 1. Open & warm up dual USB cameras (2.0s lets C920 macOS autofocus settle cleanly).
     names, f_idx, w_idx = discover_macos_cameras()
@@ -179,6 +180,7 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
         device=device,
         batch_size=cfg.batch_size,
         lr=cfg.lr,
+        head_lr_scale=cfg.head_lr_scale,
         lock_after_episodes=cfg.lock_after_episodes,
     )
     archiver = EpisodeArchiver(session_dir)
