@@ -1,6 +1,7 @@
 # Cloud baseline: the paper's training setup on our task
 
-Research and plan only. Nothing has been rented, installed or run. Prices read on 2026-12-19.
+Nothing has been rented or signed up for. Prices read on 2026-12-19.
+The code is on this branch and was rehearsed locally: see [cloud_checklist.md](cloud_checklist.md) for what to do, in order, and what was tested.
 
 ## Goal
 
@@ -68,25 +69,22 @@ our 50 ms deadline, and one late reply stalls the arm.
 
 With inference on the Mac, the internet only carries weights down and episodes up:
 
-- **Weights.** ResNet-34 is about 21.5 M numbers and the denoiser about 7 M: about 114 MB,
-  or 57 MB in half precision.
+- **Weights.** Measured in the rehearsal: the network has 32.3 M numbers (25.5 M in the ResNet-34, 6.8 M in
+  the planner), which is 129 MB, or 64.7 MB sent in half precision.
 
-  | Download speed | Time for 57 MB |
+  | Download speed | Time for 64.7 MB |
   |---|---|
-  | 50 Mbit/s | about 9 s |
-  | 100 Mbit/s | about 5 s |
-  | 300 Mbit/s | about 1.5 s |
+  | 50 Mbit/s | about 10 s |
+  | 100 Mbit/s | about 5 s (8 s in the rehearsal, where the Mac's CPU also ran the learner) |
+  | 300 Mbit/s | about 1.7 s |
   | 1 Gbit/s | about 0.5 s |
 
-  So the weights on the arm would be a few seconds old, against 115 ms in the paper. This is
-  the one real departure. It is likely small here: in the paper new data reaches the learner
-  only once per episode, when the next one starts.
-- **Data volume.** Pulling 57 MB every 5 s for 3 hours is about 120 GB. Free on RunPod;
-  check for a home data cap.
-- **Episodes.** Two 128x128 pictures at 20 Hz are about 2 MB/s raw, so a 30 s episode is about
-  59 MB. Sent at the end of an episode that takes about 24 s at 20 Mbit/s upload. Streaming
-  each tick while the episode runs avoids the wait and needs about 16 Mbit/s upload, or about
-  half that with lossless compression.
+  So the weights on the arm would be several seconds old, against 115 ms in the paper. This is the one real
+  departure. It is likely small here: in the paper new data reaches the learner only once per episode.
+- **Data volume.** Pulling 65 MB every 5 s for 3 hours is about 140 GB. Free on RunPod; check for a home data cap.
+- **Episodes.** Only the frames of the ticks to learn from are sent, compressed without loss (42% of their size).
+  Measured: 12.9 MB and 16.0 MB for two demonstrations of 17 s and 21 s, which is about 7 s each at 20 Mbit/s.
+  They are sent in the background after the episode ends; the next episode does not wait for them.
 
 To measure tomorrow, since none of this could be measured from here: a ping and a speed test
 (up and down) to the chosen region, the real step rate on the card, the real weight transfer

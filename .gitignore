@@ -22,6 +22,11 @@ results/sessions/
 cad/
 
 # Table pictures for the object finder (rig state, kept on disk only)
-results/table/
+results/table
 # Large or rig-specific files of the archived side quests (kept on disk only)
 archive/side_quests/*/data/
+
+# The cloud learner: where it is and the shared token (see config/cloud.env.example)
+config/cloud.env
+cloud_runs/
+cloud_offline_test.json

@@ -29,6 +29,7 @@ from live_imitation.placement import Layout, SpotPlan
 from live_imitation.session_io import EpisodeRecorder, episode_record, session_summary
 from live_imitation.session_manifest import describe, finish_manifest, write_manifest
 from live_imitation.table_objects import EMPTY_TABLE_PICTURE, EpisodeTableLog
+from live_imitation.cloud.client import CloudTrainer, cloud_address
 from live_imitation.trainer import CooperativeMPSTrainer
 from live_imitation.trimmer import ReviewWindow
 from live_imitation.robot import (
@@ -60,6 +61,8 @@ class LiveSessionConfig:
     batch_size: int = 256
     lr: float = 3e-4
     head_lr_scale: float = 1.0          # the head's learning rate as a share of lr (0.1 = ten times slower than the planner)
+    vision: str = "dinov2"              # "resnet34": the paper's network, trained from scratch by the cloud learner
+    cloud: str | None = None            # "host:port" of the cloud learner (default: the LI_CLOUD environment variable)
     lock_after_episodes: int = 2
     buffer_capacity: int = 16000
     max_step_deg: float = 15.0
@@ -166,23 +169,33 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
         spot_plan = None  # the guide follows the evaluation's order, not the practice rotation
     shown_plan = eval_plan if eval_plan is not None else spot_plan  # the spot the guide shows and the episode records
 
-    # 2. Load FrozenDINOv2Small + pre-allocated fp16 replay slab + cooperative trainer.
-    print("Loading FrozenDINOv2Small (pretrained) + pre-allocating fp16 patch buffer...")
-    encoder = FrozenDINOv2Small(img_size=140, pretrained=True, use_hub=False).to(device).eval()
-    buffer = CachedPatchBuffer(capacity=cfg.buffer_capacity, grid_size=10, device=device)
-    buffer.learn_rule = cfg.learn_rule
+    # 2. The learner. Either the local one (frozen DINOv2 + head, trained on this chip) or the cloud one
+    #    (the paper's ResNet-34, trained on a rented GPU; this machine only plans). Both offer the same calls.
     training_ticks(np.zeros(1, np.uint8), None, 1, cfg.learn_rule)   # an unknown rule stops the session here, not after an episode
     if cfg.review and (cfg.learn_rule != "approved" or cfg.eval_from is not None):
         raise ValueError("Reviewing episodes needs the 'approved' learning rule, and is not for evaluation")
-    trainer = CooperativeMPSTrainer(
-        encoder=encoder,
-        buffer=buffer,
-        device=device,
-        batch_size=cfg.batch_size,
-        lr=cfg.lr,
-        head_lr_scale=cfg.head_lr_scale,
-        lock_after_episodes=cfg.lock_after_episodes,
-    )
+    if cfg.vision == "resnet34":
+        address = cloud_address(cfg.cloud)
+        if address is None and cfg.eval_from is None:
+            raise ValueError("--vision resnet34 trains in the cloud: set LI_CLOUD (see docs/cloud_checklist.md)")
+        print(f"ResNet-34 from scratch; learner at {address[0]}:{address[1]}" if address else "ResNet-34 (evaluation, no learner needed)")
+        trainer = CloudTrainer(device=device, address=address if cfg.eval_from is None else None,
+                               learn_rule=cfg.learn_rule, session=session_dir.name)
+        buffer = trainer.buffer_view
+    else:
+        print("Loading FrozenDINOv2Small (pretrained) + pre-allocating fp16 patch buffer...")
+        encoder = FrozenDINOv2Small(img_size=140, pretrained=True, use_hub=False).to(device).eval()
+        buffer = CachedPatchBuffer(capacity=cfg.buffer_capacity, grid_size=10, device=device)
+        buffer.learn_rule = cfg.learn_rule
+        trainer = CooperativeMPSTrainer(
+            encoder=encoder,
+            buffer=buffer,
+            device=device,
+            batch_size=cfg.batch_size,
+            lr=cfg.lr,
+            head_lr_scale=cfg.head_lr_scale,
+            lock_after_episodes=cfg.lock_after_episodes,
+        )
     archiver = EpisodeArchiver(session_dir)
     if cfg.eval_from is not None:
         trainer.load_checkpoint(Path(cfg.eval_from))

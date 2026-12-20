@@ -24,6 +24,9 @@ def main() -> None:
     p.add_argument("--batch-size", type=int, default=256, help="Training batch size (default 256; try 512 to compare)")
     p.add_argument("--lr", type=float, default=3e-4, help="Adam learning rate (Stanford default 3e-4)")
     p.add_argument("--head-lr-scale", type=float, default=1.0, help="The head's learning rate as a share of --lr (1.0 = same as the planner; 0.1 = ten times slower)")
+    p.add_argument("--vision", choices=["dinov2", "resnet34"], default="dinov2",
+                   help="dinov2 (default): frozen DINOv2 + head, trained on this Mac. resnet34: the paper's network, trained by the cloud learner")
+    p.add_argument("--cloud", default=None, metavar="HOST:PORT", help="Where the cloud learner is (default: the LI_CLOUD environment variable)")
     p.add_argument("--lock-after", type=int, default=2, help="Successful y=1 episodes before locking mean/std (default 2)")
     p.add_argument("--hz", type=float, default=20.0, help="Control loop frequency (default 20 Hz)")
     p.add_argument("--max-step", type=float, default=15.0, help="Hard per-step follower clamp in deg (default 15.0)")
@@ -59,6 +62,8 @@ def main() -> None:
         batch_size=args.batch_size,
         lr=args.lr,
         head_lr_scale=args.head_lr_scale,
+        vision=args.vision,
+        cloud=args.cloud,
         lock_after_episodes=args.lock_after,
         max_step_deg=args.max_step,
         follower_accel=args.follower_accel,
