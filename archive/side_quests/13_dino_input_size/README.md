@@ -28,3 +28,16 @@ the cube is not in the wrist view at all).
 280 its outline and the gap to the jaw are drawn in several patches. The jaw resembles the cube at every
 size (both are orange), a little less at the larger sizes. Three frames from one try; not a test of whether
 the policy grasps better.
+
+## With real extra detail (full-size snap `cube_near`, taken by Daniel the same evening)
+`sizes.py cube_near` shrinks the 480x480 wrist snap to each size and writes `dino_sizes_wrist_fullsize.png`.
+The cube is at middle distance here, with the tray beside it.
+
+| Size | Cube width | Patches the cube is on | Fills over half of | Jaw resembles the cube | Table |
+|---|---|---|---|---|---|
+| 140 | 24 px | 6 | 3 | 0.58 | 0.31 |
+| 224 | 38 px | 13 | 7 | 0.50 | 0.27 |
+| 280 | 47 px | 17 | 10 | 0.51 | 0.24 |
+
+Same pattern as the enlarged recordings: a sharper outline and a cleaner table at the larger sizes, and the
+jaw still resembling the cube at about 0.5. One picture; the cube-between-the-jaws view is not covered.
