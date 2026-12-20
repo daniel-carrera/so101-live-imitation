@@ -36,3 +36,32 @@ about 0.3 s per episode, and that launch was learned from in all 20 episodes. Of
 to the jaws first closing), 92.5 s were learned from. What is true: from episode 6 on Daniel drove none of the
 approach (episode 16: 10%), so about 77 of those 92.5 s are the network's own driving, marked as good in review,
 and about 16 s are Daniel's.
+
+## One-layer probe across the whole approach (`spot_probe.py`)
+
+**What was done.** 1,863 frames from the 45 evaluation tries, every 0.2 s from the start until the jaws first
+close (cube untouched). For each kind of feature, one linear layer + softmax is fitted to name which of the nine
+spots the cube is on. Five rounds; in each, one try per spot is held out and the layer is fitted on the other 36
+tries. The 38,400-number patch grids are first reduced to their 256 strongest directions. Guessing gives 11%.
+
+| Features given to the probe | at Home (51 frames) | reaching (192) | far out (1,620) | all |
+|---|---|---|---|---|
+| the six joint angles only | 14% | 18% | 30% | 28% |
+| DINOv2 patches, overhead (frozen) | 100% | 100% | 98% | 99% |
+| DINOv2 patches, wrist (frozen) | 51% | 88% | 78% | 78% |
+| head, never trained | 96% | 98% | 88% | 89% |
+| head, trained (512 numbers) | 49% | 71% | 65% | 65% |
+| trained head + joint angles | 47% | 73% | 66% | 67% |
+
+Trained head by spot: C1 86%, B1 79%, A2 72%, B3 71%, C3 65%, A1 63%, A3 62%, C2 53%, B2 44%.
+
+**Reading.** The overhead patches say where the cube is in essentially every frame, with the arm moving and
+reaching over the table. The trained head's output lets one layer recover it in about two frames of three; an
+untrained head of the same shape, in about nine of ten. The joint angles alone say little, so the head's 65% is
+read from the pictures, not from the arm's pose. The two weakest spots for the probe, B2 and C2, are next to each
+other in the middle of the grid; C2 had the most stalling.
+
+**Limits.** The probe only names spots it has seen (all nine are in every round), so it says nothing about a new
+spot. One network. The wrist camera scoring 51% at Home, where it should not see the cube, rests on 51 frames and
+is unexplained. A one-layer probe shows what is easy to read out, which is what the next layer of the network
+also needs, but a deeper reader might recover more.
