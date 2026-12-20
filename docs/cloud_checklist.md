@@ -68,7 +68,7 @@ first). Their repository shows no licence, so nothing was copied from it; the ne
 ## What changed in the live loop (on this branch only)
 
 - `live_imitation/runtime.py`: two new settings (`vision`, `cloud`), and where the trainer is built, an `if`:
-  `--vision resnet34` builds a `CloudTrainer`, anything else builds the trainer exactly as before. 32 lines
+  `--vision resnet34` builds a `CloudTrainer`, anything else builds the trainer exactly as before. 27 lines
   added, 14 removed (the old lines, indented under `else`). No other line of the loop changed, because
   `CloudTrainer` answers the same calls.
 - `scripts/run_live.py`: the two flags `--vision` and `--cloud`.
