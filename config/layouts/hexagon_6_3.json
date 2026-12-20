@@ -1,0 +1,25 @@
+{
+  "name": "hexagon_6_3",
+  "note": "The same six practice spots and three test-only spots as cube_6_3, for the blue hexagonal block: 28 mm across the flats (measured by Daniel 2026-12-19), 29.75 mm tall. Positions are the block's centre in table millimetres. The goal is the taped tray, measured 2026-12-18 (results/table/fixed_objects.json).",
+  "object": "blue",
+  "object_size_mm": 28,
+  "tolerance_mm": 5,
+  "goals": [
+    {"name": "tray", "centre_mm": [187.4, 106.6], "size_mm": [ 72, 80 ]}
+  ],
+  "task": {
+    "success": "object_in_goal",
+    "goal": "tray"
+  },
+  "spots": [
+    {"name": "A2", "centre_mm": [25, 75], "role": "practice"},
+    {"name": "A3", "centre_mm": [25, 125], "role": "practice"},
+    {"name": "B1", "centre_mm": [75, 25], "role": "practice"},
+    {"name": "B3", "centre_mm": [75, 125], "role": "practice"},
+    {"name": "C1", "centre_mm": [125, 25], "role": "practice"},
+    {"name": "C2", "centre_mm": [125, 75], "role": "practice"},
+    {"name": "A1", "centre_mm": [25, 25], "role": "test"},
+    {"name": "B2", "centre_mm": [75, 75], "role": "test"},
+    {"name": "C3", "centre_mm": [125, 125], "role": "test"}
+  ]
+}
