@@ -37,7 +37,8 @@ for size in SIZES:
         im = cv2.resize(src, (size, size), interpolation=cv2.INTER_AREA if src.shape[0] > size else cv2.INTER_CUBIC)
         with torch.inference_mode(): f = enc.encode_views(torch.from_numpy(im[None]).to(dev))[0].float().cpu().numpy().transpose(1, 2, 0)   # (g, g, 384)
         m = cube_mask(im, blue="hex" in name); cov = cv2.resize(m.astype(np.float32), (g, g), interpolation=cv2.INTER_AREA)
-        ref = f[np.unravel_index(cov.argmax(), cov.shape)]; sim = (f @ ref) / (np.linalg.norm(f, axis=-1) * np.linalg.norm(ref))
+        inside = cov > 0.5; ref = f[inside].mean(axis=0) if inside.any() else f[np.unravel_index(cov.argmax(), cov.shape)]   # the average of the object's own patches: one patch alone made the figures swing from pose to pose
+        sim = (f @ ref) / (np.linalg.norm(f, axis=-1) * np.linalg.norm(ref))
         jc = cv2.resize(jaw_mask(im).astype(np.float32), (g, g), interpolation=cv2.INTER_AREA) > 0.6; tb = (cov < 0.01) & ~(cv2.resize(jaw_mask(im).astype(np.float32), (g, g), interpolation=cv2.INTER_AREA) > 0.05)
         ys, xs = np.nonzero(m); stats.append((name, size, int(np.ptp(xs)) + 1, int((cov > 0.1).sum()), int((cov > 0.5).sum()), float(sim[jc].mean()) if jc.any() else float("nan"), float(sim[tb].mean())))
         a = ax[r, c]; a.imshow(im, interpolation="nearest"); a.set_xticks([]); a.set_yticks([])
@@ -45,6 +46,6 @@ for size in SIZES:
         if c == 0: a.set_ylabel(name, fontsize=10)
         b = ax[r, c + 3]; h = b.imshow(sim, cmap="Blues", vmin=0, vmax=1, interpolation="nearest"); b.set_xticks([]); b.set_yticks([])
         b.set_title(f"{g}x{g} grid, cube on {int((cov > 0.1).sum())}", fontsize=10)
-fig.suptitle("Wrist view at 140, 224 and 280: the picture DINOv2 gets (left) and how much each patch resembles the cube's own patch (right, darker = more alike)", fontsize=12)
-fig.colorbar(h, ax=ax[:, 3:], shrink=0.6, label="similarity to the cube's patch"); fig.savefig(OUT, dpi=110, bbox_inches="tight")
+fig.suptitle("Wrist view at 140, 224 and 280: the picture DINOv2 gets (left) and how much each patch resembles the object itself (right, darker = more alike)", fontsize=12)
+fig.colorbar(h, ax=ax[:, 3:], shrink=0.6, label="similarity to the object's patches"); fig.savefig(OUT, dpi=110, bbox_inches="tight")
 for s in stats: print("%-38s %3d px: cube %3d px wide, on %2d patches, fills over half of %2d | jaw patches resemble the cube %.2f, table %.2f" % s)

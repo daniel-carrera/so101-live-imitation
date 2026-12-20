@@ -73,3 +73,21 @@ Like for like, the orange jaw resembles the orange cube at about 0.5 at every si
 at 0.33-0.40. Size does not change the cube's figure (the 0.33 at 280 in the earlier snap was particular
 to that pose). The jaw stays above the table's level for the hexagon too, so colour is not the whole of it.
 Not yet covered: the hexagon between the jaws.
+
+## A steadier measure, and the matched pair (`cube_closer`, `hexagon_near` retaken at the same size)
+The figures above compare each patch with ONE patch of the object. A third cube snap showed that this
+swings with the pose (jaw 0.34 / 0.47 / 0.30 for a cube that is plainly orange beside an orange jaw), so
+`sizes.py` now compares with the average of the object's own patches. Daniel also retook both objects at
+the same size in the view (47-48 px wide at 140); the cube snap is kept as `cube_closer`. Earlier tables in
+this note use the old one-patch measure and should be read as rough.
+
+| Size | Jaw resembles the cube | Jaw resembles the hexagon | Jaw resembles the cube, cube in the jaws | Table: cube / hexagon |
+|---|---|---|---|---|
+| 140 | 0.57 | 0.44 | 0.55 | 0.39 / 0.30 |
+| 224 | 0.47 | 0.44 | 0.65 | 0.31 / 0.25 |
+| 280 | 0.46 | 0.42 | 0.65 | 0.30 / 0.24 |
+
+- The hexagon's advantage over the cube is clear only at 140 (0.44 against 0.57) and small at 224 and 280.
+- For the cube, going from 140 to 224 lowers the jaw's resemblance (0.57 to 0.47) and the table's (0.39 to 0.31).
+- With the cube between the jaws, a larger size makes the jaws look MORE like the cube, not less.
+- Single pictures per case. These describe what the network is given, not whether it grasps better.
