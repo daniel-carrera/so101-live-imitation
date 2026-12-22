@@ -1,0 +1,154 @@
+{
+  "name": "cube_2x2_eval",
+  "note": "Evaluation only: the sixteen test positions of cube_2x2, none of them demonstrated. One try at each gives the paper's 16 tries.",
+  "object": "orange",
+  "object_size_mm": 30,
+  "tolerance_mm": 5,
+  "goals": [
+    {
+      "name": "tray",
+      "centre_mm": [
+        187.4,
+        106.6
+      ],
+      "size_mm": [
+        72,
+        80
+      ]
+    }
+  ],
+  "task": {
+    "success": "object_in_goal",
+    "goal": "tray"
+  },
+  "spots": [
+    {
+      "name": "T01",
+      "centre_mm": [
+        54,
+        71
+      ],
+      "role": "test"
+    },
+    {
+      "name": "T02",
+      "centre_mm": [
+        108,
+        93
+      ],
+      "role": "test"
+    },
+    {
+      "name": "T03",
+      "centre_mm": [
+        106,
+        24
+      ],
+      "role": "test"
+    },
+    {
+      "name": "T04",
+      "centre_mm": [
+        64,
+        118
+      ],
+      "role": "test"
+    },
+    {
+      "name": "T05",
+      "centre_mm": [
+        23,
+        27
+      ],
+      "role": "test"
+    },
+    {
+      "name": "T06",
+      "centre_mm": [
+        126,
+        86
+      ],
+      "role": "test"
+    },
+    {
+      "name": "T07",
+      "centre_mm": [
+        99,
+        52
+      ],
+      "role": "test"
+    },
+    {
+      "name": "T08",
+      "centre_mm": [
+        27,
+        115
+      ],
+      "role": "test"
+    },
+    {
+      "name": "T09",
+      "centre_mm": [
+        72,
+        36
+      ],
+      "role": "test"
+    },
+    {
+      "name": "T10",
+      "centre_mm": [
+        87,
+        96
+      ],
+      "role": "test"
+    },
+    {
+      "name": "T11",
+      "centre_mm": [
+        91,
+        37
+      ],
+      "role": "test"
+    },
+    {
+      "name": "T12",
+      "centre_mm": [
+        48,
+        106
+      ],
+      "role": "test"
+    },
+    {
+      "name": "T13",
+      "centre_mm": [
+        41,
+        34
+      ],
+      "role": "test"
+    },
+    {
+      "name": "T14",
+      "centre_mm": [
+        104,
+        128
+      ],
+      "role": "test"
+    },
+    {
+      "name": "T15",
+      "centre_mm": [
+        79,
+        66
+      ],
+      "role": "test"
+    },
+    {
+      "name": "T16",
+      "centre_mm": [
+        43,
+        126
+      ],
+      "role": "test"
+    }
+  ]
+}
