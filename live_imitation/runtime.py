@@ -312,6 +312,8 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
     tick_idx = 0
     session_t0 = time.perf_counter()
     last_train_log_ts = 0.0
+    first_episode_ts: float | None = None  # when episode 1 started (the session clock)
+    train_start_ts: float | None = None    # first tick on which training was seen running (the training clock)
 
     def log_event(msg: str) -> None:
         elapsed = time.perf_counter() - session_t0
@@ -488,6 +490,8 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
                             mic.disarm()
                             episode_id += 1
                             in_episode = True
+                            if first_episode_ts is None:
+                                first_episode_ts = time.perf_counter()
                             planned = (
                                 {"name": shown_plan.spot.name, "role": shown_plan.spot.role, "centre_mm": list(shown_plan.spot.centre_mm)}
                                 if shown_plan is not None
@@ -652,7 +656,12 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
                 loss_s = f"{trainer.loss_ema:.3f}" if trainer.loss_ema is not None else "n/a"
                 inf_s = f"{infer_latencies_ms[-1]:.1f}ms" if infer_latencies_ms else "n/a"
                 mic_s = f"{mic.last_rms:.3f}/{mic.threshold:.3f}" if mic.enabled else "off"
+                if train_start_ts is None and trainer.stats_locked:
+                    train_start_ts = t_start
+                t_sess = t_start - first_episode_ts if first_episode_ts is not None else 0.0
+                t_train = t_start - train_start_ts if train_start_ts is not None else 0.0
                 telemetry = (
+                    f"{int(t_sess // 60):02d}:{int(t_sess % 60):02d} session | {int(t_train // 60):02d}:{int(t_train % 60):02d} training | "
                     f"TRAIN: {trainer.grad_steps} ({trainer.grad_steps_per_sec:.0f}/s) loss={loss_s} v={trainer.weights_version} "
                     f"| D_H={buffer.size} (y1={buffer.success_episodes}) | MIC={mic_s} | dt={t_work_ms:.1f}ms inf={inf_s}"
                 )
@@ -746,6 +755,12 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
         policy_lags_ms=policy_lags_ms, cam_ages_ms=cam_ages_ms, max_step_seen=max_step_seen,
         arm_state=arm_state, episodes=episodes_meta,
     )
+    t_end = time.perf_counter()
+    summary["clock"] = {
+        "session_s": round(t_end - first_episode_ts, 1) if first_episode_ts is not None else None,
+        "training_s": round(t_end - train_start_ts, 1) if train_start_ts is not None else None,
+        "demos_s": round(train_start_ts - first_episode_ts, 1) if first_episode_ts is not None and train_start_ts is not None else None,
+    }
     results = {"episodes": len(episodes_meta), "successes": sum(e["outcome_y"] for e in episodes_meta), "grad_steps": trainer.grad_steps}
     if eval_plan is not None:
         summary["evaluation"] = {"of_session": str(cfg.eval_from), "tries_planned": len(eval_plan.order), **summarize(read_tries(session_dir))}

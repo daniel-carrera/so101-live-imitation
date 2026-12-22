@@ -92,12 +92,15 @@ def _viewer_main(shm_name: str, stop_evt, key_q, tile_px: int, title: str) -> No
                     cv2.LINE_AA,
                 )
                 if line2:
+                    line2 = line2[:160]
+                    room = header.shape[1] - 30   # shrink the status line's type until it fits the window
+                    scale2 = min(0.46, 0.46 * room / max(1, cv2.getTextSize(line2, cv2.FONT_HERSHEY_SIMPLEX, 0.46, 1)[0][0]))
                     cv2.putText(
                         header,
-                        line2[:110],
+                        line2,
                         (22, 46),
                         cv2.FONT_HERSHEY_SIMPLEX,
-                        0.46,
+                        scale2,
                         (185, 195, 205),
                         1,
                         cv2.LINE_AA,
