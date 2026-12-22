@@ -85,7 +85,7 @@ case "$cmd" in
     remote "cd '$REMOTE_DIR' && nohup python3 -u scripts/cloud_offline_test.py --session 'sessions/$name' --out 'offline_$name.json' $* > offline.log 2>&1 < /dev/null & echo started; sleep 3; tail -3 offline.log"
     echo "Follow it with:  scripts/cloud.sh logs offline.log" ;;
   start)
-    remote "cd '$REMOTE_DIR' && (pgrep -f '[c]loud_learner.py' > /dev/null && echo 'A learner is already running: stop it first' && exit 1; LI_CLOUD_TOKEN=\$(cat .token) nohup python3 -u scripts/cloud_learner.py --port $CLOUD_PORT $* > learner.log 2>&1 < /dev/null & sleep 8; tail -3 learner.log)" ;;
+    remote "cd '$REMOTE_DIR' && (pgrep -f '^python3 -u scripts/cloud_learner' > /dev/null && echo 'A learner is already running: stop it first' && exit 1; LI_CLOUD_TOKEN=\$(cat .token) nohup python3 -u scripts/cloud_learner.py --port $CLOUD_PORT $* > learner.log 2>&1 < /dev/null & sleep 8; tail -3 learner.log)" ;;
   tunnel)
     echo "Tunnel: this Mac's 127.0.0.1:$CLOUD_PORT -> the instance's 127.0.0.1:$CLOUD_PORT. Leave this running; Ctrl-C closes it."
     while true; do
