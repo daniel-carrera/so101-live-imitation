@@ -25,3 +25,6 @@ cad/
 results/table/
 # Large or rig-specific files of the archived side quests (kept on disk only)
 archive/side_quests/*/data/
+
+# Hands-free replay logs
+results/replays/
