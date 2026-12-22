@@ -23,7 +23,7 @@ from live_imitation.cloud.learner import CloudLearner, serve  # noqa: E402
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--port", type=int, default=8299)
-    ap.add_argument("--arch", default="resnet34", choices=["resnet34", "tiny"])
+    ap.add_argument("--arch", default="resnet34", choices=["resnet34", "tiny", "paper34", "paper_tiny"])
     ap.add_argument("--batch", type=int, default=960, help="paper: 960")
     ap.add_argument("--lr", type=float, default=3e-4, help="paper: 3e-4")
     ap.add_argument("--lock-after", type=int, default=2, help="successful episodes before scaling is fixed and training starts (ours: 2; paper: 10)")
