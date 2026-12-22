@@ -152,13 +152,13 @@ class PaperPolicy(ResNetPolicy):
       - JAX's padding and Flax's starting weights; trained in full precision (`full_precision`).
     The network, the 10 noise levels, the sampler and its +/-8 clip are LivePolicy's, which already follow the paper.
 
-    Planning: the paper smooths each sampled chunk onto a quadratic that starts at the last command. Here each
-    sampled chunk is fitted to the quadratic our arm code already executes (start, speed, bend, start free), so the
-    live loop is untouched. `smooth = False` returns the raw sampled targets instead.
+    Planning: this returns the raw sampled targets. The paper's smoothing (a quadratic that starts at the last
+    command), limits and choice of candidate are applied by PaperChunkExecutor (live_imitation/paper_executor.py).
+    `smooth = True` instead fits each chunk to our own quadratic (start free), as ChunkExecutor expects.
     """
 
     full_precision = True
-    smooth = True
+    smooth = False
 
     def __init__(self, arch: str = "paper34"):
         super().__init__(arch)

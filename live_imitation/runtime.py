@@ -212,7 +212,11 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
     # 3. Connect SO-101 leader & follower + calibrate MacBook mic.
     rig = SO101Rig(RigConfig(max_step_deg=cfg.max_step_deg, follower_accel=cfg.follower_accel))
     sm = TakeoverStateMachine(sync_speed_dps=cfg.sync_speed_dps)
-    executor = ChunkExecutor(max_step=cfg.max_step_deg, control_hz=cfg.hz)
+    if cfg.vision.startswith("paper"):   # the paper's policy: the paper's own smoothing, limits and choice of candidate
+        from live_imitation.paper_executor import PaperChunkExecutor
+        executor: ChunkExecutor = PaperChunkExecutor(max_step=cfg.max_step_deg, control_hz=cfg.hz)
+    else:
+        executor = ChunkExecutor(max_step=cfg.max_step_deg, control_hz=cfg.hz)
     mic = MicVoiceTrigger(
         threshold=cfg.mic_thresh if cfg.mic_thresh is not None else 0.025,
         device=cfg.mic_device,
