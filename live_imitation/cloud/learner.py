@@ -235,7 +235,7 @@ def serve(learner: CloudLearner, token: str, host: str = "127.0.0.1", port: int 
                         wire.send(sock, {"ok": True, "saved": learner.save(), "state": learner.state()})
                     elif op == "shutdown":
                         wire.send(sock, {"ok": True, "saved": learner.save(), "state": learner.state()})
-                        threading.Thread(target=server.shutdown, daemon=True).start()
+                        threading.Thread(target=lambda: (server.shutdown(), server.server_close()), daemon=True).start()   # close the socket too: the main loop watches it to know when to exit
                         return
                     else:
                         wire.send(sock, {"ok": False, "error": f"unknown request {op!r}"})
