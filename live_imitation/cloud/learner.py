@@ -155,10 +155,10 @@ class CloudLearner:
     def _take_in(self) -> None:
         while not self._ingest.empty():
             ep = self._ingest.get_nowait()
-            actions = ep["actions"]
-            if self.arch.startswith("paper"):   # the paper's action: the follower's measured position at the next tick
-                actions = np.concatenate((ep["states"][1:], ep["states"][-1:]))
-            added = self.buffer.add(ep["states"], actions, ep["learn"], ep["images"])
+            # The recorded action is the leader arm's command for every network. The paper records the follower's
+            # measured next position; on this rig the servos trail their command by about 4 degrees, and a network
+            # trained on measured positions plans behind its own last command (tested 2026-12-21, DECISIONS.md).
+            added = self.buffer.add(ep["states"], ep["actions"], ep["learn"], ep["images"])
             if added and not self.stats_locked and self.buffer.success_episodes >= self.lock_after_episodes:
                 q, c, m = self.buffer.all_states_chunks_masks()
                 with self._model_lock:
