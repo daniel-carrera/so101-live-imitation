@@ -50,6 +50,8 @@ class TableObject:
     near_mm: tuple[float, float]       # point nearest the camera (on the table: exact)
     size_mm: tuple[float, float]       # outline's extent along table x and y
     outline_px: np.ndarray = field(repr=False, compare=False)  # (N, 2) picture coordinates, for drawing
+    edge_deg: float | None = None        # direction of its camera-facing bottom edges in the table frame, folded to -45..45
+    edge_check_deg: float | None = None  # angle between those two edges when both are seen: about 90 for a box
 
 
 @dataclass(frozen=True)
@@ -57,6 +59,7 @@ class TableReading:
     objects: list[TableObject]
     fit_mm: float        # how well the eight tag corners fit one flat table (0.2 to 0.8 is normal)
     tag_shift_px: float  # how far the tags sit from where they were in the empty picture
+    tags_px: dict[int, np.ndarray] | None = None  # each tag's four corners in the picture (at 640 px wide): a record of camera drift
 
 
 def load_geometry(path: Path | str = GEOMETRY_PATH) -> dict:
@@ -74,6 +77,56 @@ def colour_name(rgb: tuple[int, int, int]) -> str:
         if deg < limit:
             return name
     return "red"
+
+
+def bottom_edge_deg(patch: np.ndarray, px_to_mm: np.ndarray) -> tuple[float | None, float | None]:
+    """How a box-shaped object is turned on the table, from its outline in the picture.
+
+    The lowest pixel of the object in each picture column lies on the table, on the one or two bottom edges that
+    face the camera. Those points, in table mm, are fitted with two straight lines. The result is the lines'
+    direction folded to -45..45 degrees (a box looks the same every quarter turn), and the angle between the two
+    lines when both are seen, which should be about 90: that is the check that the reading can be trusted.
+    """
+    columns = np.flatnonzero(patch.any(axis=0))
+    if len(columns) < 8:
+        return None, None
+    low = np.float32([[x, np.flatnonzero(patch[:, x]).max() + 0.5] for x in columns])
+    mm = cv2.perspectiveTransform(low[None], px_to_mm)[0].astype(np.float64)
+
+    def best_line(points: np.ndarray) -> np.ndarray:   # the straight line most points lie on (within 1 mm)
+        best = np.zeros(len(points), dtype=bool)
+        step = max(1, len(points) // 24)
+        for i in range(0, len(points), step):
+            for j in range(i + step, len(points), step):
+                along = points[j] - points[i]
+                length = np.linalg.norm(along)
+                if length < 5.0:
+                    continue
+                on_it = np.abs((points - points[i]) @ (np.array([-along[1], along[0]]) / length)) < 1.0
+                if on_it.sum() > best.sum():
+                    best = on_it
+        return best
+
+    def direction(points: np.ndarray) -> tuple[float, float]:   # degrees, and the length covered in mm
+        along = np.linalg.svd(points - points.mean(axis=0))[2][0]
+        return float(np.degrees(np.arctan2(along[1], along[0]))), float(np.ptp(points @ along))
+
+    first = best_line(mm)
+    if first.sum() < 5:
+        return None, None
+    angle1, length1 = direction(mm[first])
+    turn = length1 * np.exp(1j * np.radians(4 * angle1))   # times 4: directions a quarter turn apart add up
+    check = None
+    rest = mm[~first]
+    if len(rest) >= 5:
+        second = best_line(rest)
+        if second.sum() >= 5:
+            angle2, length2 = direction(rest[second])
+            if length2 > 6.0:
+                check = float(abs((angle1 - angle2 + 90.0) % 180.0 - 90.0))
+                if check > 70.0:
+                    turn += length2 * np.exp(1j * np.radians(4 * angle2))
+    return float(np.degrees(np.angle(turn)) / 4.0), check
 
 
 class TableFinder:
@@ -166,17 +219,18 @@ class TableFinder:
             to_mm = lambda p: tuple(float(v) for v in cv2.perspectiveTransform(np.float32([[p]]), px_to_mm)[0, 0])  # noqa: E731
             rgb = tuple(int(c) for c in frame_bgr[patch > 0].mean(axis=0)[::-1])
             span = hull_mm.max(axis=0) - hull_mm.min(axis=0)
-            found.append((to_mm(tuple(centroids[j])), to_mm(near_px), (float(span[0]), float(span[1])), rgb, outline[:, 0, :]))
+            found.append((to_mm(tuple(centroids[j])), to_mm(near_px), (float(span[0]), float(span[1])), rgb, outline[:, 0, :],
+                          bottom_edge_deg(patch, px_to_mm)))
 
         # 5. Name each by colour, left to right, numbering repeats.
         found.sort(key=lambda item: item[0][0])
         objects, used = [], {}
-        for centre, near, size, rgb, outline in found:
+        for centre, near, size, rgb, outline, (edge_deg, edge_check_deg) in found:
             name = colour_name(rgb)
             used[name] = used.get(name, 0) + 1
             label = name if used[name] == 1 else f"{name}-{used[name]}"
-            objects.append(TableObject(label, rgb, centre, near, size, outline))
-        return TableReading(objects, fit_mm, shift)
+            objects.append(TableObject(label, rgb, centre, near, size, outline, edge_deg, edge_check_deg))
+        return TableReading(objects, fit_mm, shift, {i: tags_px[i] / scale for i in sorted(tags_px)})
 
     # ------------------------------------------------------------------ a picture for a person
 
@@ -221,10 +275,19 @@ def reading_as_dict(reading: TableReading) -> dict:
                 "near_mm": [round(v, 1) for v in o.near_mm],
                 "centre_mm": [round(v, 1) for v in o.centre_mm],
                 "size_mm": [round(v, 1) for v in o.size_mm],
+                "edge_deg": None if o.edge_deg is None else round(o.edge_deg, 1),
+                "edge_check_deg": None if o.edge_check_deg is None else round(o.edge_check_deg, 1),
             }
             for o in reading.objects
         ],
+        "tags_px": None if reading.tags_px is None
+        else {str(i): [[round(float(v), 1) for v in corner] for corner in c] for i, c in reading.tags_px.items()},
     }
+
+
+def picture_lab(frame_bgr: np.ndarray) -> list[float]:
+    """Average brightness and colour of a picture (OpenCV's Lab, each 0..255): a record of lighting and exposure."""
+    return [round(float(v), 1) for v in cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2LAB).reshape(-1, 3).mean(axis=0)]
 
 
 class EpisodeTableLog:
@@ -273,8 +336,12 @@ class EpisodeTableLog:
                 return
             episode_id, frame, planned = item
             try:
+                # The untouched picture first, so it is kept even when the table cannot be measured: lighting and
+                # the object's rotation are read from it later (the other picture has outlines drawn over it).
+                self._picture_dir.mkdir(exist_ok=True)
+                cv2.imwrite(str(self._picture_dir / f"ep_{episode_id:04d}_start_raw.png"), frame)
                 reading = self._finder.find(frame)
-                entry = {"episode_id": episode_id, **reading_as_dict(reading)}
+                entry = {"episode_id": episode_id, "picture_lab": picture_lab(frame), **reading_as_dict(reading)}
                 if planned is not None:
                     entry["planned"] = planned
                 with self.path.open("a") as handle:

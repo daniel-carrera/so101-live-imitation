@@ -173,6 +173,45 @@ def test_guide_window_pictures_are_all_one_size() -> None:
     assert shapes == {(PICTURE_SIZE[1], PICTURE_SIZE[0], 3)}, shapes
 
 
+def test_the_episode_log_keeps_the_untouched_start_picture() -> None:
+    import tempfile
+
+    from live_imitation.table_objects import EpisodeTableLog
+
+    empty = _camera_view(_flat_table([]))
+    view = _camera_view(_flat_table([((60.0, 80.0), 30.0, (40, 90, 220))]))
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        cv2.imwrite(str(tmp / "empty.png"), empty)
+        log = EpisodeTableLog(tmp, say=lambda _: None, reference_path=tmp / "empty.png")
+        log.record(1, view)
+        log.record(2, np.zeros_like(view))          # no tags: cannot be measured, the picture is still kept
+        log.close()
+        log._thread.join(timeout=20)
+        assert (cv2.imread(str(tmp / "table" / "ep_0001_start_raw.png")) == view).all()   # lossless, nothing drawn on it
+        assert (tmp / "table" / "ep_0001_start.jpg").exists()
+        assert (tmp / "table" / "ep_0002_start_raw.png").exists() and not (tmp / "table" / "ep_0002_start.jpg").exists()
+
+
+def test_a_turned_box_reads_its_turn_and_the_two_edges_check_each_other() -> None:
+    from live_imitation.table_objects import reading_as_dict
+
+    finder = TableFinder()
+    finder.set_reference(_camera_view(_flat_table([])))
+    for turn in (-30.0, -12.0, 0.0, 8.0, 25.0, 40.0):
+        flat = _flat_table([])
+        c, s = np.cos(np.radians(turn)), np.sin(np.radians(turn))
+        corners = np.array([[-15, -15], [15, -15], [15, 15], [-15, 15]], dtype=np.float32) @ np.array([[c, s], [-s, c]], dtype=np.float32)
+        cv2.fillPoly(flat, [_to_canvas(corners + np.float32([60.0, 110.0])).astype(np.int32)], (40, 80, 200))
+        reading = finder.find(_camera_view(flat))
+        (box,) = reading.objects
+        assert abs(box.edge_deg - turn) < 4.0, (turn, box.edge_deg)
+        if abs(turn) >= 25:                     # both camera-facing edges are long enough to be seen
+            assert box.edge_check_deg is not None and abs(box.edge_check_deg - 90.0) < 8.0, (turn, box.edge_check_deg)
+    saved = reading_as_dict(reading)
+    assert set(saved["tags_px"]) == {"0", "1"} and len(saved["tags_px"]["0"]) == 4 and "edge_deg" in saved["objects"][0]
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):
