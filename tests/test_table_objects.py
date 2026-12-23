@@ -159,6 +159,26 @@ def test_spot_plan_takes_practice_spots_in_turn_and_a_picked_test_spot_once() ->
     assert plan.step(-1).name == "P2" and plan.episode_done().name == "P1"
 
 
+def test_live_spots_follow_the_practice_spots_once_and_then_repeat_among_themselves() -> None:
+    spots = (Spot("P1", (0, 0), "practice"), Spot("P2", (100, 0), "practice"), Spot("L1", (20, 0), "live"),
+             Spot("L2", (40, 0), "live"), Spot("L3", (60, 0), "live"), Spot("T1", (50, 0), "test"))
+    plan = SpotPlan(Layout("t", "blue", 30.0, 5.0, spots))
+    order = [plan.spot.name] + [plan.episode_done().name for _ in range(8)]
+    assert order == ["P1", "P2", "L1", "L2", "L3", "L1", "L2", "L3", "L1"], order   # the practice spots are not revisited
+
+    layouts = Path(__file__).resolve().parents[1] / "config" / "layouts"
+    live, fixed = Layout.load(layouts / "cube_2x2_live.json"), Layout.load(layouts / "cube_2x2.json")
+    plan = SpotPlan(live)
+    names = [plan.spot.name] + [plan.episode_done().name for _ in range(70)]
+    assert names[:10] == [f"D{i:02d}" for i in range(1, 11)] and names[10:70] == [f"L{i:02d}" for i in range(1, 61)] and names[70] == "L01"
+    same = lambda role: [(s.name, s.centre_mm) for s in live.spots if s.role == role] == [(s.name, s.centre_mm) for s in fixed.spots if s.role == role]  # noqa: E731
+    assert same("practice") and same("test")                                        # the demonstrations and the tests are unchanged
+    tests = np.float32([s.centre_mm for s in live.spots if s.role == "test"])
+    for s in live.spots:
+        if s.role == "live":
+            assert np.linalg.norm(tests - np.float32(s.centre_mm), axis=1).min() >= 8.0, s.name   # no live spot sits on a test spot
+
+
 def test_guide_window_pictures_are_all_one_size() -> None:
     from live_imitation.guide_window import PICTURE_SIZE, render
 

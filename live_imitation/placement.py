@@ -70,11 +70,19 @@ class Layout:
 
 
 class SpotPlan:
-    """Which spot comes next. Practice spots come round in turn; any spot can be picked by hand for one episode."""
+    """Which spot comes next. Practice spots come round in turn; any spot can be picked by hand for one episode.
+
+    A layout may also hold 'live' spots: positions used once each, in file order, after the practice spots have had
+    their turn (the demonstrations). When the list runs out it starts again at the first live spot, not at the
+    practice spots. Without live spots the practice spots simply come round again.
+    """
 
     def __init__(self, layout: Layout) -> None:
         self.layout = layout
         self._practice = [i for i, s in enumerate(layout.spots) if s.role == "practice"] or list(range(len(layout.spots)))
+        live = [i for i, s in enumerate(layout.spots) if s.role == "live"]
+        self._again_from = len(self._practice) if live else 0   # where the turn goes back to when the list ends
+        self._practice += live
         self._turn = 0                       # whose turn it is among the practice spots
         self._picked: int | None = None      # a spot picked by hand, used for one episode
 
@@ -100,7 +108,7 @@ class SpotPlan:
         if self._picked is not None:
             self._picked = None
         else:
-            self._turn = (self._turn + 1) % len(self._practice)
+            self._turn = self._turn + 1 if self._turn + 1 < len(self._practice) else self._again_from
         return self.spot
 
 
@@ -161,7 +169,7 @@ def draw_guide(frame_bgr: np.ndarray, finder: TableFinder, layout: Layout, guida
     square = lambda c: to_px([[c[0] - half, c[1] - half], [c[0] + half, c[1] - half], [c[0] + half, c[1] + half], [c[0] - half, c[1] + half]])  # noqa: E731
 
     for spot in layout.spots:                               # every spot, faint: where the object's base would sit
-        if spot.name != guidance.spot.name:
+        if spot.name != guidance.spot.name and spot.role != "live":   # live spots are many: only the current one is drawn
             cv2.polylines(picture, [square(spot.centre_mm)], True, BLUE if spot.role == "test" else (150, 150, 150), 1, cv2.LINE_AA)
     colour = GREEN if guidance.on_target else AMBER
     target = square(guidance.spot.centre_mm)
@@ -170,6 +178,8 @@ def draw_guide(frame_bgr: np.ndarray, finder: TableFinder, layout: Layout, guida
     picture = cv2.addWeighted(overlay, 0.35, picture, 0.65, 0)
     cv2.polylines(picture, [target], True, colour, 2, cv2.LINE_AA)
     for spot in layout.spots:                               # names sit above each square
+        if spot.role == "live" and spot.name != guidance.spot.name:
+            continue
         corner = square(spot.centre_mm)[3]
         tint = colour if spot.name == guidance.spot.name else (BLUE if spot.role == "test" else (120, 120, 120))
         cv2.putText(picture, spot.name, (int(corner[0]) + 2, int(corner[1]) - 6), cv2.FONT_HERSHEY_SIMPLEX, 0.6, tint, 2, cv2.LINE_AA)
