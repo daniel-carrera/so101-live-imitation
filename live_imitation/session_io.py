@@ -28,6 +28,7 @@ class EpisodeRecorder:
         self.images: list[np.ndarray] = []
         self.states: list[np.ndarray] = []
         self.actions: list[np.ndarray] = []
+        self.targets: list[np.ndarray] = []   # what was aimed for; differs from the action sent only under a goal time
         self.human: list[int] = []
         self.keep: list[int] = []
         self.timestamps: list[float] = []
@@ -50,7 +51,8 @@ class EpisodeRecorder:
             self.keep[-len(tail):] = [0] * len(tail)
         return dropped
 
-    def add(self, images, state, action, human: int, timestamp: float, loads, currents, keep: int = 0) -> None:
+    def add(self, images, state, action, human: int, timestamp: float, loads, currents, keep: int = 0, target=None) -> None:
+        self.targets.append(action if target is None else target)
         self.keep.append(keep)
         self.images.append(images)
         self.states.append(state)
@@ -82,6 +84,7 @@ class EpisodeRecorder:
             ),
             plan_choice=np.asarray([p[2] for p in self.plans], dtype=np.int8),
             keep=np.asarray(self.keep, dtype=np.uint8),
+            targets=np.stack(self.targets, axis=0),
         )
 
 
