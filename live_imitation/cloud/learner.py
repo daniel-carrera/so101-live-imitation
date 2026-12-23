@@ -77,7 +77,7 @@ class FrameBuffer:
 class CloudLearner:
     def __init__(self, device: torch.device, arch: str = "resnet34", batch_size: int = 960, lr: float = 3e-4,
                  lock_after_episodes: int = 2, steps_per_block: int = 5, capacity: int = 40000,
-                 out_dir: Path | None = None, seed: int = 0):
+                 out_dir: Path | None = None, seed: int = 0, full_precision: bool = False):
         torch.manual_seed(seed)
         self.device, self.arch = device, arch
         self.batch_size, self.lr = int(batch_size), float(lr)
@@ -87,7 +87,8 @@ class CloudLearner:
         self.buffer = FrameBuffer(capacity, device)
         self.opt = torch.optim.Adam(self.policy.spatial_head.parameters(), lr=lr)
         self.opt_planner = torch.optim.AdamW(self.policy.denoiser.parameters(), lr=lr, weight_decay=1e-4)
-        self.amp = device.type == "cuda" and not getattr(self.policy, "full_precision", False)
+        # Mixed precision, unless the network (the paper's policy) or the caller asks for full precision.
+        self.amp = device.type == "cuda" and not (full_precision or getattr(self.policy, "full_precision", False))
         self.scaler = torch.amp.GradScaler("cuda", enabled=self.amp)
         self._model_lock = threading.Lock()
         self._ingest: queue.Queue = queue.Queue()

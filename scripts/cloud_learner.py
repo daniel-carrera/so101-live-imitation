@@ -30,6 +30,7 @@ def main() -> None:
     ap.add_argument("--capacity", type=int, default=40000, help="frames kept (4.7 GB of GPU memory at 40000)")
     ap.add_argument("--device", default="auto", help="auto = cuda if present, else cpu (never the Mac's GPU)")
     ap.add_argument("--threads", type=int, default=0, help="CPU threads (0 = PyTorch's choice); rehearsals use 2")
+    ap.add_argument("--full-precision", action="store_true", help="train without mixed precision (the paper's policy always does)")
     ap.add_argument("--out", type=Path, default=Path("cloud_runs") / time.strftime("%Y%m%d_%H%M%S"))
     args = ap.parse_args()
 
@@ -43,11 +44,12 @@ def main() -> None:
         torch.backends.cudnn.benchmark = True
         torch.backends.cuda.matmul.allow_tf32 = torch.backends.cudnn.allow_tf32 = True
     learner = CloudLearner(device, arch=args.arch, batch_size=args.batch, lr=args.lr, lock_after_episodes=args.lock_after,
-                           capacity=args.capacity, out_dir=args.out)
+                           capacity=args.capacity, out_dir=args.out, full_precision=args.full_precision)
     learner.start()
     server = serve(learner, token, port=args.port)
     name = torch.cuda.get_device_name(0) if device.type == "cuda" else "CPU"
-    print(f"Learner ready on 127.0.0.1:{args.port} | {args.arch}, batch {args.batch}, {name} | saving to {args.out}", flush=True)
+    print(f"Learner ready on 127.0.0.1:{args.port} | {args.arch}, batch {args.batch}, "
+          f"{'mixed' if learner.amp else 'full'} precision, {name} | saving to {args.out}", flush=True)
     try:
         last = -1
         while server.socket.fileno() != -1 and learner._thread.is_alive():
