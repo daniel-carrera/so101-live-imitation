@@ -320,7 +320,7 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
     last_train_log_ts = 0.0
     network_drove = False  # this tick's command came from the network
     eased_q: np.ndarray | None = None  # goal time: what the arm was last sent while the network drove (None = it was not driving)
-    human_start = False  # this episode was started with 'm': the arm holds until the person takes over
+    human_start = False  # this episode was started with 'm': the network never drives in it, the arm holds whenever the person is not driving
     first_episode_ts: float | None = None  # when episode 1 started (the session clock)
     train_start_ts: float | None = None    # first tick on which training was seen running (the training clock)
 
@@ -333,8 +333,6 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
     log_event("STANDBY — position arm (SPACE -> 'go' -> 'h' to save Home), or press 'n' to start Ep 1")
 
     def enter_human_now(fq: np.ndarray) -> None:
-        nonlocal human_start
-        human_start = False  # the person has the arm: after a hand-back the network may drive
         trainer.resume()
         rig.disable_leader_torque()
         sm.enter_human()
@@ -350,7 +348,7 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
         mic.disarm()
         # Preserve executor.last_cmd so bootstrap tick keeps exact gravity-comp Goal_Position!
         executor.clear_chunk()
-        log_event(msg)
+        log_event("HOLDING [you start]: the network does not drive this episode ('w' / 'f' ends it)" if human_start and in_episode else msg)
 
     def stop_keeping(why: str, trim: bool = True) -> None:
         nonlocal keeping
