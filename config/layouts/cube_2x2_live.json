@@ -1,0 +1,714 @@
+{
+  "name": "cube_2x2_live",
+  "note": "Training layout for the live phase. The same ten demonstration positions (D01-D10, in order) and sixteen test-only positions as cube_2x2, followed by sixty 'live' positions (L01-L60) used once each, in order, after the demonstrations: drawn at random (numpy default_rng(22)) in blocks of four that cover the four 75 mm cells in a shuffled order, each at least 8 mm from every test position and at least 30 mm from the position before it. After L60 the list starts again at L01. Why: with ten fixed positions the network stopped failing at them and was never corrected in the stuck poses it reaches elsewhere (evaluations 20261222_161857 and 20261222_164238). Positions are the cube's centre in table millimetres. The goal is the taped tray, measured 2026-12-18.",
+  "object": "orange",
+  "object_size_mm": 30,
+  "tolerance_mm": 5,
+  "goals": [
+    {
+      "name": "tray",
+      "centre_mm": [
+        187.4,
+        106.6
+      ],
+      "size_mm": [
+        72,
+        80
+      ]
+    }
+  ],
+  "task": {
+    "success": "object_in_goal",
+    "goal": "tray"
+  },
+  "spots": [
+    {
+      "name": "D01",
+      "centre_mm": [
+        61,
+        52
+      ],
+      "role": "practice"
+    },
+    {
+      "name": "D02",
+      "centre_mm": [
+        100,
+        111
+      ],
+      "role": "practice"
+    },
+    {
+      "name": "D03",
+      "centre_mm": [
+        128,
+        32
+      ],
+      "role": "practice"
+    },
+    {
+      "name": "D04",
+      "centre_mm": [
+        33,
+        87
+      ],
+      "role": "practice"
+    },
+    {
+      "name": "D05",
+      "centre_mm": [
+        57,
+        26
+      ],
+      "role": "practice"
+    },
+    {
+      "name": "D06",
+      "centre_mm": [
+        100,
+        78
+      ],
+      "role": "practice"
+    },
+    {
+      "name": "D07",
+      "centre_mm": [
+        121,
+        57
+      ],
+      "role": "practice"
+    },
+    {
+      "name": "D08",
+      "centre_mm": [
+        70,
+        95
+      ],
+      "role": "practice"
+    },
+    {
+      "name": "D09",
+      "centre_mm": [
+        32,
+        56
+      ],
+      "role": "practice"
+    },
+    {
+      "name": "D10",
+      "centre_mm": [
+        124,
+        114
+      ],
+      "role": "practice"
+    },
+    {
+      "name": "L01",
+      "centre_mm": [
+        88,
+        70
+      ],
+      "role": "live"
+    },
+    {
+      "name": "L02",
+      "centre_mm": [
+        26,
+        91
+      ],
+      "role": "live"
+    },
+    {
+      "name": "L03",
+      "centre_mm": [
+        55,
+        22
+      ],
+      "role": "live"
+    },
+    {
+      "name": "L04",
+      "centre_mm": [
+        101,
+        85
+      ],
+      "role": "live"
+    },
+    {
+      "name": "L05",
+      "centre_mm": [
+        94,
+        120
+      ],
+      "role": "live"
+    },
+    {
+      "name": "L06",
+      "centre_mm": [
+        35,
+        50
+      ],
+      "role": "live"
+    },
+    {
+      "name": "L07",
+      "centre_mm": [
+        86,
+        52
+      ],
+      "role": "live"
+    },
+    {
+      "name": "L08",
+      "centre_mm": [
+        48,
+        80
+      ],
+      "role": "live"
+    },
+    {
+      "name": "L09",
+      "centre_mm": [
+        118,
+        96
+      ],
+      "role": "live"
+    },
+    {
+      "name": "L10",
+      "centre_mm": [
+        43,
+        54
+      ],
+      "role": "live"
+    },
+    {
+      "name": "L11",
+      "centre_mm": [
+        27,
+        107
+      ],
+      "role": "live"
+    },
+    {
+      "name": "L12",
+      "centre_mm": [
+        124,
+        33
+      ],
+      "role": "live"
+    },
+    {
+      "name": "L13",
+      "centre_mm": [
+        41,
+        25
+      ],
+      "role": "live"
+    },
+    {
+      "name": "L14",
+      "centre_mm": [
+        90,
+        104
+      ],
+      "role": "live"
+    },
+    {
+      "name": "L15",
+      "centre_mm": [
+        124,
+        43
+      ],
+      "role": "live"
+    },
+    {
+      "name": "L16",
+      "centre_mm": [
+        72,
+        121
+      ],
+      "role": "live"
+    },
+    {
+      "name": "L17",
+      "centre_mm": [
+        27,
+        90
+      ],
+      "role": "live"
+    },
+    {
+      "name": "L18",
+      "centre_mm": [
+        113,
+        80
+      ],
+      "role": "live"
+    },
+    {
+      "name": "L19",
+      "centre_mm": [
+        121,
+        42
+      ],
+      "role": "live"
+    },
+    {
+      "name": "L20",
+      "centre_mm": [
+        58,
+        63
+      ],
+      "role": "live"
+    },
+    {
+      "name": "L21",
+      "centre_mm": [
+        31,
+        78
+      ],
+      "role": "live"
+    },
+    {
+      "name": "L22",
+      "centre_mm": [
+        111,
+        56
+      ],
+      "role": "live"
+    },
+    {
+      "name": "L23",
+      "centre_mm": [
+        23,
+        43
+      ],
+      "role": "live"
+    },
+    {
+      "name": "L24",
+      "centre_mm": [
+        126,
+        106
+      ],
+      "role": "live"
+    },
+    {
+      "name": "L25",
+      "centre_mm": [
+        78,
+        109
+      ],
+      "role": "live"
+    },
+    {
+      "name": "L26",
+      "centre_mm": [
+        61,
+        47
+      ],
+      "role": "live"
+    },
+    {
+      "name": "L27",
+      "centre_mm": [
+        122,
+        57
+      ],
+      "role": "live"
+    },
+    {
+      "name": "L28",
+      "centre_mm": [
+        29,
+        126
+      ],
+      "role": "live"
+    },
+    {
+      "name": "L29",
+      "centre_mm": [
+        52,
+        41
+      ],
+      "role": "live"
+    },
+    {
+      "name": "L30",
+      "centre_mm": [
+        101,
+        112
+      ],
+      "role": "live"
+    },
+    {
+      "name": "L31",
+      "centre_mm": [
+        33,
+        78
+      ],
+      "role": "live"
+    },
+    {
+      "name": "L32",
+      "centre_mm": [
+        87,
+        24
+      ],
+      "role": "live"
+    },
+    {
+      "name": "L33",
+      "centre_mm": [
+        65,
+        55
+      ],
+      "role": "live"
+    },
+    {
+      "name": "L34",
+      "centre_mm": [
+        112,
+        119
+      ],
+      "role": "live"
+    },
+    {
+      "name": "L35",
+      "centre_mm": [
+        52,
+        92
+      ],
+      "role": "live"
+    },
+    {
+      "name": "L36",
+      "centre_mm": [
+        78,
+        48
+      ],
+      "role": "live"
+    },
+    {
+      "name": "L37",
+      "centre_mm": [
+        86,
+        123
+      ],
+      "role": "live"
+    },
+    {
+      "name": "L38",
+      "centre_mm": [
+        128,
+        28
+      ],
+      "role": "live"
+    },
+    {
+      "name": "L39",
+      "centre_mm": [
+        39,
+        60
+      ],
+      "role": "live"
+    },
+    {
+      "name": "L40",
+      "centre_mm": [
+        57,
+        107
+      ],
+      "role": "live"
+    },
+    {
+      "name": "L41",
+      "centre_mm": [
+        25,
+        126
+      ],
+      "role": "live"
+    },
+    {
+      "name": "L42",
+      "centre_mm": [
+        99,
+        94
+      ],
+      "role": "live"
+    },
+    {
+      "name": "L43",
+      "centre_mm": [
+        72,
+        56
+      ],
+      "role": "live"
+    },
+    {
+      "name": "L44",
+      "centre_mm": [
+        122,
+        38
+      ],
+      "role": "live"
+    },
+    {
+      "name": "L45",
+      "centre_mm": [
+        124,
+        69
+      ],
+      "role": "live"
+    },
+    {
+      "name": "L46",
+      "centre_mm": [
+        27,
+        70
+      ],
+      "role": "live"
+    },
+    {
+      "name": "L47",
+      "centre_mm": [
+        60,
+        80
+      ],
+      "role": "live"
+    },
+    {
+      "name": "L48",
+      "centre_mm": [
+        108,
+        84
+      ],
+      "role": "live"
+    },
+    {
+      "name": "L49",
+      "centre_mm": [
+        80,
+        42
+      ],
+      "role": "live"
+    },
+    {
+      "name": "L50",
+      "centre_mm": [
+        34,
+        107
+      ],
+      "role": "live"
+    },
+    {
+      "name": "L51",
+      "centre_mm": [
+        103,
+        114
+      ],
+      "role": "live"
+    },
+    {
+      "name": "L52",
+      "centre_mm": [
+        42,
+        69
+      ],
+      "role": "live"
+    },
+    {
+      "name": "L53",
+      "centre_mm": [
+        106,
+        85
+      ],
+      "role": "live"
+    },
+    {
+      "name": "L54",
+      "centre_mm": [
+        55,
+        58
+      ],
+      "role": "live"
+    },
+    {
+      "name": "L55",
+      "centre_mm": [
+        116,
+        72
+      ],
+      "role": "live"
+    },
+    {
+      "name": "L56",
+      "centre_mm": [
+        58,
+        128
+      ],
+      "role": "live"
+    },
+    {
+      "name": "L57",
+      "centre_mm": [
+        122,
+        97
+      ],
+      "role": "live"
+    },
+    {
+      "name": "L58",
+      "centre_mm": [
+        31,
+        51
+      ],
+      "role": "live"
+    },
+    {
+      "name": "L59",
+      "centre_mm": [
+        98,
+        24
+      ],
+      "role": "live"
+    },
+    {
+      "name": "L60",
+      "centre_mm": [
+        51,
+        82
+      ],
+      "role": "live"
+    },
+    {
+      "name": "T01",
+      "centre_mm": [
+        54,
+        71
+      ],
+      "role": "test"
+    },
+    {
+      "name": "T02",
+      "centre_mm": [
+        108,
+        93
+      ],
+      "role": "test"
+    },
+    {
+      "name": "T03",
+      "centre_mm": [
+        106,
+        24
+      ],
+      "role": "test"
+    },
+    {
+      "name": "T04",
+      "centre_mm": [
+        64,
+        118
+      ],
+      "role": "test"
+    },
+    {
+      "name": "T05",
+      "centre_mm": [
+        23,
+        27
+      ],
+      "role": "test"
+    },
+    {
+      "name": "T06",
+      "centre_mm": [
+        126,
+        86
+      ],
+      "role": "test"
+    },
+    {
+      "name": "T07",
+      "centre_mm": [
+        99,
+        52
+      ],
+      "role": "test"
+    },
+    {
+      "name": "T08",
+      "centre_mm": [
+        27,
+        115
+      ],
+      "role": "test"
+    },
+    {
+      "name": "T09",
+      "centre_mm": [
+        72,
+        36
+      ],
+      "role": "test"
+    },
+    {
+      "name": "T10",
+      "centre_mm": [
+        87,
+        96
+      ],
+      "role": "test"
+    },
+    {
+      "name": "T11",
+      "centre_mm": [
+        91,
+        37
+      ],
+      "role": "test"
+    },
+    {
+      "name": "T12",
+      "centre_mm": [
+        48,
+        106
+      ],
+      "role": "test"
+    },
+    {
+      "name": "T13",
+      "centre_mm": [
+        41,
+        34
+      ],
+      "role": "test"
+    },
+    {
+      "name": "T14",
+      "centre_mm": [
+        104,
+        128
+      ],
+      "role": "test"
+    },
+    {
+      "name": "T15",
+      "centre_mm": [
+        79,
+        66
+      ],
+      "role": "test"
+    },
+    {
+      "name": "T16",
+      "centre_mm": [
+        43,
+        126
+      ],
+      "role": "test"
+    }
+  ]
+}
