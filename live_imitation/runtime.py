@@ -232,7 +232,8 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
         "  STANDBY (not recording — trainer keeps learning while you reset object!):\n"
         "    SPACE      : sync leader & position arm manually (say 'GO' -> move -> 'DONE')\n"
         "    h          : save current pose as Home   | g : glide follower smoothly to Home\n"
-        "    n / ENTER  : start next episode\n"
+        "    n / ENTER  : start next episode (the network starts once it is training)\n"
+        "    m          : start next episode with the arm holding until you take over (you start)\n"
         "  DURING EPISODE:\n"
         "    SPACE      : pause follower & sync leader -> say 'GO' (or SPACE) for 1:1 HUMAN [h=1]\n"
         "    VOICE/SPC  : exit HUMAN [h=1] back to AUTO [h=0] (c = cancel sync)\n"
@@ -299,6 +300,7 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
     tick_idx = 0
     session_t0 = time.perf_counter()
     last_train_log_ts = 0.0
+    human_start = False  # this episode was started with 'm': the arm holds until the person takes over
     first_episode_ts: float | None = None  # when episode 1 started (the session clock)
     train_start_ts: float | None = None    # first tick on which training was seen running (the training clock)
 
@@ -311,6 +313,8 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
     log_event("STANDBY — position arm (SPACE -> 'go' -> 'h' to save Home), or press 'n' to start Ep 1")
 
     def enter_human_now(fq: np.ndarray) -> None:
+        nonlocal human_start
+        human_start = False  # the person has the arm: after a hand-back the network may drive
         trainer.resume()
         rig.disable_leader_torque()
         sm.enter_human()
@@ -471,12 +475,13 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
                                       else "All tries are done: press 'q' to save and quit")
                         elif ch in ("n", "N", "\n", "\r") and in_review is not None:
                             log_event("Finish the review first: mark what to learn from, then ENTER in the review window")
-                        elif ch in ("n", "N", "\n", "\r"):
+                        elif ch in ("n", "N", "m", "M", "\n", "\r"):
                             going_home_ramp = None
                             rig.disable_leader_torque()
                             mic.disarm()
                             episode_id += 1
                             in_episode = True
+                            human_start = ch in ("m", "M") and eval_plan is None
                             if first_episode_ts is None:
                                 first_episode_ts = time.perf_counter()
                             planned = (
@@ -495,6 +500,8 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
                             log_event(
                                 f"Ep {episode_id} START (EVALUATION {eval_plan.progress()}; SPACE = stop)"
                                 if eval_plan is not None
+                                else f"Ep {episode_id} START (you start: the arm holds until SPACE)"
+                                if human_start
                                 else f"Ep {episode_id} START (LIVE AUTO POLICY)"
                                 if trainer.stats_locked
                                 else f"Ep {episode_id} START (demo {buffer.success_episodes + 1}/{cfg.lock_after_episodes}: SPACE to steer)"
@@ -577,7 +584,7 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
                         executor.record_commanded(cmd_q)
                         h_flag = 1
                     else:
-                        if trainer.stats_locked:
+                        if trainer.stats_locked and not human_start:
                             # 1. Always write this tick's motor command FIRST (zero inference latency):
                             #    on bootstrap (0 remaining), hold `executor.last_cmd` (preserves gravity-comp
                             #    Goal_Position -> 0.0 deg handback jolt!) while prefetching [slot 1..4].
@@ -683,6 +690,8 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
                         if eval_plan is not None:
                             left_s = -(-(limit_ticks - len(rec)) // int(cfg.hz))  # whole seconds left in this try, rounded up
                             v_banner = f"{left_s:2d} s LEFT | EVALUATION {eval_plan.progress()} | SPACE=STOP  'w'/'f'=your verdict"
+                        elif human_start:
+                            v_banner = f"Ep {episode_id} HOLDING [you start] | SPACE=steer  'w'=SUCCESS  'f'=FAIL"
                         elif trainer.stats_locked:
                             v_banner = f"Ep {episode_id} AUTO [LIVE POLICY] (t={len(rec)}) | SPACE=takeover  'w'=SUCCESS  'f'=FAIL"
                             if approved:
