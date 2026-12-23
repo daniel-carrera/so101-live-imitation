@@ -26,9 +26,9 @@ from live_imitation.model import CURVE_DIM, FrozenDINOv2Small
 from live_imitation.grasp import find_holds
 from live_imitation.guide_window import GuideWindow
 from live_imitation.placement import Layout, SpotPlan
-from live_imitation.session_io import EpisodeRecorder, episode_record, session_summary
+from live_imitation.session_io import EpisodeRecorder, episode_record, saved_home, session_summary
 from live_imitation.session_manifest import describe, finish_manifest, write_manifest
-from live_imitation.table_objects import EMPTY_TABLE_PICTURE, EpisodeTableLog
+from live_imitation.table_objects import EMPTY_TABLE_PICTURE, EpisodeTableLog, picture_lab
 from live_imitation.cloud.client import CloudTrainer, cloud_address
 from live_imitation.trainer import CooperativeMPSTrainer
 from live_imitation.trimmer import ReviewWindow
@@ -82,6 +82,7 @@ class LiveSessionConfig:
     tries_per_spot: int = 5
     time_limit_s: float = 30.0     # a try that has not ended by then is ended, and the table is judged
     eval_seed: int = 0             # the order of the tries
+    home_from: Path | None = None  # a saved session whose Home pose this one uses ('g' glides there); an evaluation uses the tested session's
     purpose: str = "unspecified"  # what this session is for, e.g. demos, baseline, eval (kept in the manifest)
     note: str = ""
     release_on_exit: bool = False
@@ -239,6 +240,19 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
     q0 = rig.enable_follower_safe()
     executor.reset(q0)
     home_q = q0.copy()
+    # The state of the rig when this session began: where the arm rested, and how bright and what colour each
+    # camera's picture was. Per-episode tag positions and brightness are in table_objects.jsonl.
+    views = {"front": cams.front.latest(), "wrist": cams.wrist.latest()}
+    baseline = {
+        "arm_at_launch_q": [round(float(v), 2) for v in q0],
+        **{f"{name}_picture_lab": picture_lab(packet.raw_bgr) if packet is not None else None for name, packet in views.items()},
+    }
+    home_source = cfg.home_from or cfg.eval_from
+    loaded_home = saved_home(home_source) if home_source is not None else None
+    if loaded_home is not None:
+        home_q, home_note = loaded_home[0].copy(), loaded_home[1]
+        print(f"Home pose from {Path(home_source).name} ({home_note}): {np.round(home_q, 1).tolist()}")
+        print(f"  the arm is {np.round(q0 - home_q, 1).tolist()} deg from it: press 'g' in STANDBY to glide there before the first episode")
 
     if eval_plan is None:
         trainer.start()  # in evaluation the training thread never runs: the network stays as it was saved
@@ -512,6 +526,9 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
                             if guide_win is not None:
                                 guide_win.pause()
                             rec.clear()
+                            off_home = float(np.abs(follower_q - home_q).max())
+                            if off_home > 3.0:
+                                log_event(f"[WARN] this episode starts {off_home:.1f} deg from Home ('g' in STANDBY glides there)")
                             sm.exit_to_auto()
                             executor.clear_chunk()
                             log_event(
@@ -768,6 +785,9 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
         policy_lags_ms=policy_lags_ms, cam_ages_ms=cam_ages_ms, max_step_seen=max_step_seen,
         arm_state=arm_state, episodes=episodes_meta,
     )
+    summary["baseline"] = baseline
+    summary["home_q"] = [round(float(v), 2) for v in home_q]   # the pose 'g' glides to; an evaluation of this session loads it
+    summary["home_from"] = str(home_source) if loaded_home is not None else None
     t_end = time.perf_counter()
     summary["clock"] = {
         "session_s": round(t_end - first_episode_ts, 1) if first_episode_ts is not None else None,

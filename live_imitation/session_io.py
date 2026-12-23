@@ -85,6 +85,26 @@ class EpisodeRecorder:
         )
 
 
+def saved_home(session_dir) -> tuple[np.ndarray, str] | None:
+    """The Home pose a saved session used, and where it was read from. Sessions written before the pose was saved
+    still hold it: every episode starts from Home, so it is the median of their first recorded poses."""
+    import json
+    from pathlib import Path
+
+    session_dir = Path(session_dir)
+    if session_dir.parent.name == "snapshots":   # a snapshot of a network taken during a session: the session's Home
+        session_dir = session_dir.parent.parent
+    summary = session_dir / "session_summary.json"
+    if summary.exists():
+        home = json.loads(summary.read_text()).get("home_q")
+        if home is not None:
+            return np.asarray(home, dtype=np.float32), "saved Home pose"
+    starts = [np.load(f)["states"][0] for f in sorted(session_dir.glob("ep_*.npz"))]
+    if not starts:
+        return None
+    return np.median(np.asarray(starts, dtype=np.float32), axis=0), f"median start pose of {len(starts)} episodes"
+
+
 def episode_record(ep: EpisodeData, grad_steps: int, buffer_frames: int) -> dict:
     """One episode's line in the session summary."""
     t_len = len(ep.states)

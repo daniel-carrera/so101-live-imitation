@@ -44,6 +44,7 @@ def main() -> None:
     p.add_argument("--no-guide", action="store_true", help="Disable the placement guide window")
     p.add_argument("--snapshot-every", type=int, default=5, help="Save the network after every N episodes, under <session>/snapshots (default 5; 0 = only at the end)")
     p.add_argument("--eval", type=Path, default=None, metavar="SESSION", help="Test a saved session's network: frozen, no takeovers, a fixed number of tries at every spot of the layout")
+    p.add_argument("--home-from", type=Path, default=None, metavar="SESSION", help="Use a saved session's Home pose (press 'g' to glide there). An evaluation uses the tested session's by default")
     p.add_argument("--tries", type=int, default=5, help="Evaluation: tries per spot (default 5)")
     p.add_argument("--time-limit", type=float, default=30.0, help="Evaluation: seconds before a try is ended and judged (default 30)")
     p.add_argument("--eval-seed", type=int, default=0, help="Evaluation: the order of the tries (same seed, same order)")
@@ -81,6 +82,7 @@ def main() -> None:
         tries_per_spot=args.tries,
         time_limit_s=args.time_limit,
         eval_seed=args.eval_seed,
+        home_from=args.home_from,
         purpose=args.purpose or ("eval" if args.eval else "unspecified"),
         note=args.note,
         release_on_exit=args.release_on_exit,
