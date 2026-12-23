@@ -29,6 +29,7 @@ def main() -> None:
     p.add_argument("--cloud", default=None, metavar="HOST:PORT", help="Where the cloud learner is (default: the LI_CLOUD environment variable)")
     p.add_argument("--lock-after", type=int, default=2, help="Successful y=1 episodes before locking mean/std (default 2)")
     p.add_argument("--hz", type=float, default=20.0, help="Control loop frequency (default 20 Hz)")
+    p.add_argument("--goal-time", type=float, default=1.0, help="Ticks the arm takes to reach each of the network's targets, as the paper's --goal-time (theirs: 2; default 1 = off). Higher is smoother and lags more")
     p.add_argument("--max-step", type=float, default=15.0, help="Hard per-step follower clamp in deg (default 15.0)")
     p.add_argument("--follower-accel", type=int, default=254, help="STS3215 follower Acceleration register 0-254 (default 254 = stock; 40 was used in session 225010)")
     p.add_argument("--sync-speed", type=float, default=65.0, help="Leader active sync speed deg/s (default 65)")
@@ -67,6 +68,7 @@ def main() -> None:
         cloud=args.cloud,
         lock_after_episodes=args.lock_after,
         max_step_deg=args.max_step,
+        goal_time=args.goal_time,
         follower_accel=args.follower_accel,
         sync_speed_dps=args.sync_speed,
         cam_warmup_s=args.cam_warmup,

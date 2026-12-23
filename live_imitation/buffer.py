@@ -40,6 +40,7 @@ class EpisodeData:
     keep: np.ndarray | None = None         # uint8 (T,) 1 on network-driven ticks the person approved with 'k'
     learn: np.ndarray | None = None        # uint8 (T,) the person's marks from the review window, if the episode was reviewed
     review_s: float | None = None          # seconds the person spent reviewing it
+    targets: np.ndarray | None = None      # float32 (T, 6) what each tick aimed for; `actions` is what was sent (they differ under a goal time)
 
 
 HUMAN_SUCCESS, APPROVED = "human_success", "approved"
@@ -316,6 +317,8 @@ class EpisodeArchiver:
                 )
                 if item.keep is not None:
                     payload["keep"] = item.keep
+                if item.targets is not None:
+                    payload["targets"] = item.targets
                 if item.learn is not None:
                     payload["learn"] = item.learn
                     payload["review_s"] = np.float32(item.review_s or 0.0)

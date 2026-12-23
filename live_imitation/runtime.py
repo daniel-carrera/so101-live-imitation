@@ -39,6 +39,7 @@ from live_imitation.robot import (
     MicVoiceTrigger,
     RawKeyboard,
     RigConfig,
+    relative_clamp,
     SEAM_DECAY,
     SO101Rig,
     TakeoverStateMachine,
@@ -66,6 +67,7 @@ class LiveSessionConfig:
     lock_after_episodes: int = 2
     buffer_capacity: int = 16000
     max_step_deg: float = 15.0
+    goal_time: float = 1.0  # ticks the arm takes to reach each of the network's targets (the paper's --goal-time; 1 = sent as they are)
     follower_accel: int = 254
     sync_speed_dps: float = 65.0
     cam_warmup_s: float = 2.0
@@ -103,6 +105,8 @@ def _rms_bar(rms: float, thresh: float, width: int = 10) -> str:
 def run_live_session(cfg: LiveSessionConfig) -> dict:
     ts_name = datetime.now().strftime("%Y%m%d_%H%M%S")
     session_dir = cfg.sessions_root / ts_name
+    if cfg.goal_time < 1.0:
+        raise ValueError("--goal-time is in ticks and cannot be under 1 (1 = each target is sent as it is)")
     if cfg.eval_from is not None:  # refuse before anything is opened or switched on
         if cfg.layout_path is None:
             raise ValueError("Evaluation needs a layout: it holds the spots to try and the rule for success")
@@ -331,6 +335,8 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
     tick_idx = 0
     session_t0 = time.perf_counter()
     last_train_log_ts = 0.0
+    network_drove = False  # this tick's command came from the network
+    eased_q: np.ndarray | None = None  # goal time: what the arm was last sent while the network drove (None = it was not driving)
     human_start = False  # this episode was started with 'm': the arm holds until the person takes over
     first_episode_ts: float | None = None  # when episode 1 started (the session clock)
     train_start_ts: float | None = None    # first tick on which training was seen running (the training clock)
@@ -451,6 +457,9 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
             next_tick = time.perf_counter()
             while True:
                 t_start = time.perf_counter()
+                if not network_drove:
+                    eased_q = None           # the network did not drive last tick: the goal-time blend starts afresh
+                network_drove = False
                 follower_q = rig.read_follower()
                 leader_q = rig.read_leader()
                 pair_u8, cam_meta = cams.get_pair()
@@ -623,12 +632,20 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
                             #    on bootstrap (0 remaining), hold `executor.last_cmd` (preserves gravity-comp
                             #    Goal_Position -> 0.0 deg handback jolt!) while prefetching [slot 1..4].
                             if executor.steps_remaining() == 0:
-                                hold_q = executor.last_cmd if executor.last_cmd is not None else follower_q
-                                cmd_q = rig.send_follower(hold_q, follower_q)
+                                raw_target = executor.last_cmd if executor.last_cmd is not None else follower_q
                             else:
                                 raw_target = executor.next_target()
-                                cmd_q = rig.send_follower(raw_target, follower_q)
-                            executor.record_commanded(cmd_q)
+                            # The network's target for this tick, limited to max_step from where the arm is. The next
+                            # plan starts from it, as before.
+                            target_q = relative_clamp(raw_target, follower_q, max_step=cfg.max_step_deg)
+                            # Goal time (the paper's --goal-time): the arm is sent only part of the way from what it
+                            # was last sent to the target, so with 2 it is always about halfway to the newest target.
+                            if eased_q is None:
+                                eased_q = executor.last_cmd if executor.last_cmd is not None else follower_q
+                            eased_q = target_q if cfg.goal_time == 1.0 else eased_q + (target_q - eased_q) / cfg.goal_time
+                            cmd_q = rig.send_follower(eased_q, follower_q)
+                            network_drove = True
+                            executor.record_commanded(target_q)
 
                             # 2. 1-tick early prefetch (Stanford Appendix A.1):
                             #    - 1 step left -> pre-pause trainer 50 ms ahead so Metal drains cleanly.
@@ -641,7 +658,7 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
                                 chunks_856, inf_ms, lag_ms = trainer.query_policy(pair_u8, follower_q)
                                 infer_latencies_ms.append(inf_ms)
                                 policy_lags_ms.append(lag_ms)
-                                executor.select_and_load(chunks_856, anchor=cmd_q)
+                                executor.select_and_load(chunks_856, anchor=target_q)
                                 # Log the raw plan against this tick's row (the tick is appended below).
                                 rec.add_plan(chunks_856, executor.last_choice)
                         else:
@@ -659,7 +676,8 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
                     loads_pct, currents_ma = rig.read_follower_effort()
 
                     rec.add(pair_u8, follower_q, cmd_q, h_flag, t_start, loads_pct, currents_ma,
-                            keep=int(keeping and h_flag == 0 and sm.mode == ControlMode.AUTO))
+                            keep=int(keeping and h_flag == 0 and sm.mode == ControlMode.AUTO),
+                            target=target_q if network_drove else None)
                     if eval_plan is not None and len(rec) >= limit_ticks:
                         end_try("time_limit", None, follower_q, t_start)
 
