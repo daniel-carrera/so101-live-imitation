@@ -20,7 +20,7 @@ FIXED_PARTS_FILE = EMPTY_TABLE_PICTURE.with_name("fixed_parts.json")
 
 PX_PER_MM = 2.0        # the flattened table picture the measuring is done in
 THIN_MM = 8.0          # anything narrower than this is erased: a network cable is about 6 mm, an adapter body 14 mm
-MIN_AREA_MM2 = 300.0   # a plug's boot is about 400 mm2, an adapter body about 3,000
+MIN_AREA_MM2 = 200.0   # a plug's boot measures 275 to 325 mm2, an adapter body 2,000 to 3,000
 TAG_MARGIN_MM = 15.0   # the tags are dark too: they and this much around them are left out
 LONG_RATIO = 2.5       # a part this much longer than wide has a direction worth reporting
 MATCH_MM = 40.0        # a part further than this from every stored one is new, not a moved one
