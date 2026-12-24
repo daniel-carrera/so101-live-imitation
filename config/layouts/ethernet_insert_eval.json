@@ -1,0 +1,11 @@
+{
+  "name": "ethernet_insert_eval",
+  "note": "Evaluation of the one-arm Ethernet insertion (set up 2026-12-24): adapter taped with its port facing the arm, plug resting in line with it. One spot, the plug's rest place as stored by table_check.py --set-fixed. No table rule: the person decides with w / f after pulling on the cable (the plug stays in = success).",
+  "object": "black",
+  "object_size_mm": 12,
+  "tolerance_mm": 5,
+  "task": {"success": "person"},
+  "spots": [
+    {"name": "P01", "centre_mm": [74.1, 35.1], "role": "test"}
+  ]
+}
