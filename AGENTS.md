@@ -9,3 +9,6 @@ This repo uses a hands-in-the-loop engineering workflow so Daniel retains full a
    - **Agent owns plumbing & verification, with zero black boxes:** OpenCV/serial boilerplate, CLI parsing, telemetry loggers, plotting/analysis scripts, and automated unit tests. Before writing a plumbing module, give a **60-second First-Principles Brief** (the 2-3 real-world failure modes it prevents); after writing it, do a **2-minute walkthrough of the ~15 load-bearing lines** so the transferable systems pattern sticks without slowing down delivery.
 3. **Predict-First Debugging (Never Silently Patch):** When hardware, timing, or training breaks, inspect raw logs/metrics together first. Let Daniel state the hypothesis, isolate with a 1-variable test, and then apply the fix.
 4. **Decision Log (`DECISIONS.md`):** After each milestone/gate, record a 4-bullet entry in `DECISIONS.md`: Problem/Trade-off, Options A vs. B, Choice + What We Gave Up, and Measured Before/After.
+
+## Terminal Output
+- **A status line redrawn in place must fit the terminal.** A line written with `\r` that is wider than the terminal wraps, cannot be redrawn, and scrolls forever. Keep such lines under 80 characters and clip them to `shutil.get_terminal_size().columns - 1` before writing. This has happened several times: check every new live readout.

@@ -15,6 +15,7 @@ last third of a second, so a noise while the arm is moving can never add one.
 from __future__ import annotations
 
 import argparse
+import shutil
 import subprocess
 import sys
 import time
@@ -144,12 +145,13 @@ def main() -> int:
                         waiting_since = None
                         mic.arm(QUIET_S)
 
-                spread = still.spread()
                 state = "wait " if waiting_since is not None else ("still" if still.is_still() else "moving")
-                sys.stdout.write(
-                    f"\r\033[K{len(log.points):3d} poses | {state} ({0.0 if spread is None else spread:4.1f}) | "
-                    f"lift {q[1]:+6.1f}  elbow {q[2]:+6.1f}  wrist {q[3]:+6.1f}  roll {q[4]:+6.1f}  grip {q[5]:5.1f} | mic {mic.last_rms:.3f}"
+                line = (
+                    f"{len(log.points):3d} kept | {state:<6} | lift{q[1]:+5.0f} elbow{q[2]:+5.0f} wrist{q[3]:+5.0f} "
+                    f"roll{q[4]:+5.0f} grip{q[5]:4.0f} | mic {mic.last_rms:.3f}"
                 )
+                # Never wider than the terminal: a wrapped line cannot be redrawn in place and scrolls instead.
+                sys.stdout.write("\r\033[K" + line[: shutil.get_terminal_size().columns - 1])
                 sys.stdout.flush()
                 time.sleep(max(0.0, 1 / 30 - (time.perf_counter() - now)))
     except KeyboardInterrupt:
