@@ -19,11 +19,14 @@ import termios
 import threading
 import time
 import tty
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from enum import Enum
 from pathlib import Path
 
 import numpy as np
+
+from live_imitation.contact_capture import CONTACTS_FILE
+from live_imitation.wrist_guard import guard_wrist, load_guard
 
 JOINT_NAMES = (
     "shoulder_pan",
@@ -289,6 +292,7 @@ class RigConfig:
     leader_max_torque: int = 850
     leader_accel: int = 25
     num_retry: int = 3
+    wrist_guard: bool = True  # keep the gripper off the arm's own column (live_imitation/wrist_guard.py)
 
 
 class SO101Rig:
@@ -311,6 +315,8 @@ class SO101Rig:
         self._follower_torque_on = False
         self._leader_torque_on = False
         self._leader_configured = False
+        self.wrist_guard = None       # set in connect() when the contact poses have been marked
+        self.wrist_held_deg = 0.0     # how far the guard held the wrist back on the last command (0 = it did nothing)
 
     @staticmethod
     def _load_cal(path: Path):
@@ -332,6 +338,14 @@ class SO101Rig:
         l_cal = self._load_cal(
             HF_LEROBOT_CALIBRATION / "teleoperators" / "so_leader" / f"{self.cfg.leader_id}.json"
         )
+
+        if self.cfg.wrist_guard:
+            if CONTACTS_FILE.exists():
+                # Raises if the follower has been recalibrated since the poses were marked: fix that, do not run unguarded.
+                self.wrist_guard = load_guard({name: asdict(c) for name, c in f_cal.items()})
+                print(f"Wrist guard on: {len(self.wrist_guard.mark_sums)} marked contact poses, {self.wrist_guard.margin:.0f} deg margin")
+            else:
+                print(f"[WARN] Wrist guard OFF: no marked contact poses at {CONTACTS_FILE} (scripts/capture_contacts.py)")
 
         def make_motors():
             return {
@@ -469,8 +483,10 @@ class SO101Rig:
         return np.array([pos[j] for j in JOINT_NAMES], dtype=np.float32)
 
     def send_follower(self, target_q: np.ndarray, present_q: np.ndarray) -> np.ndarray:
-        """Clamp target against present_q, write follower Goal_Position, and return sent cmd_t."""
+        """Clamp target against present_q, hold the wrist off the column, write follower Goal_Position, and return sent cmd_t."""
         cmd_q = relative_clamp(target_q, present_q, max_step=self.cfg.max_step_deg)
+        if self.wrist_guard is not None:
+            cmd_q, self.wrist_held_deg = guard_wrist(cmd_q, present_q, self.wrist_guard, self.cfg.max_step_deg)
         goal_dict = {j: float(cmd_q[i]) for i, j in enumerate(JOINT_NAMES)}
         self.follower_bus.sync_write("Goal_Position", goal_dict, normalize=True)
         return cmd_q

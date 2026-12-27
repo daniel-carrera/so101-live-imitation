@@ -42,6 +42,7 @@ def main() -> None:
     p.add_argument("--front-cam", type=int, default=None, help="Override front camera index")
     p.add_argument("--wrist-cam", type=int, default=None, help="Override wrist camera index")
     p.add_argument("--layout", type=Path, default=DEFAULT_LAYOUT, help="Placement layout for the guide window (default: six practice + three test spots)")
+    p.add_argument("--no-wrist-guard", action="store_true", help="Let the wrist flex into the poses marked as touching the arm's column")
     p.add_argument("--no-guide", action="store_true", help="Disable the placement guide window")
     p.add_argument("--snapshot-every", type=int, default=5, help="Save the network after every N episodes, under <session>/snapshots (default 5; 0 = only at the end)")
     p.add_argument("--eval", type=Path, default=None, metavar="SESSION", help="Test a saved session's network: frozen, no takeovers, a fixed number of tries at every spot of the layout")
@@ -90,6 +91,7 @@ def main() -> None:
         release_on_exit=args.release_on_exit,
         front_cam_idx=args.front_cam,
         wrist_cam_idx=args.wrist_cam,
+        wrist_guard=not args.no_wrist_guard,
     )
     run_live_session(cfg)
 

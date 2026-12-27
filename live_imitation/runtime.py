@@ -90,6 +90,7 @@ class LiveSessionConfig:
     release_on_exit: bool = False
     front_cam_idx: int | None = None
     wrist_cam_idx: int | None = None
+    wrist_guard: bool = True            # keep the gripper off the arm's own column (live_imitation/wrist_guard.py)
     sessions_root: Path = Path("./results/sessions")
 
 
@@ -215,7 +216,7 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
     print("Metal shaders warmed up.")
 
     # 3. Connect SO-101 leader & follower + calibrate MacBook mic.
-    rig = SO101Rig(RigConfig(max_step_deg=cfg.max_step_deg, follower_accel=cfg.follower_accel))
+    rig = SO101Rig(RigConfig(max_step_deg=cfg.max_step_deg, follower_accel=cfg.follower_accel, wrist_guard=cfg.wrist_guard))
     sm = TakeoverStateMachine(sync_speed_dps=cfg.sync_speed_dps)
     if cfg.vision.startswith("paper"):   # the paper's policy: the paper's own smoothing, limits and choice of candidate
         from live_imitation.paper_executor import PaperChunkExecutor
@@ -749,6 +750,9 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
                                             if keeping else v_banner + "  'k'=KEEP")
                         else:
                             v_banner = f"Ep {episode_id} AUTO [HOLD demo {buffer.success_episodes}/{cfg.lock_after_episodes}] | SPACE=steer  'w'=SUCCESS"
+                    held = getattr(rig, "wrist_held_deg", 0.0)
+                    if held > 0.5:   # the follower's wrist is not where it was asked to be: say why
+                        v_banner = f"WRIST GUARD (-{held:.0f} deg) | {v_banner}"
                     viewer.publish(pair_u8, v_mode, v_banner, telemetry)
                 if guide_win is not None and not in_episode:
                     guide_win.show(cams.front.latest().raw_bgr, shown_plan.number)
