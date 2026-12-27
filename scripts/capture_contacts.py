@@ -147,8 +147,8 @@ def main() -> int:
 
                 state = "wait " if waiting_since is not None else ("still" if still.is_still() else "moving")
                 line = (
-                    f"{len(log.points):3d} kept | {state:<6} | lift{q[1]:+5.0f} elbow{q[2]:+5.0f} wrist{q[3]:+5.0f} "
-                    f"roll{q[4]:+5.0f} grip{q[5]:4.0f} | mic {mic.last_rms:.3f}"
+                    f"{len(log.points):3d} kept {state:<6} lift{q[1]:+5.0f} elbow{q[2]:+5.0f} wrist{q[3]:+5.0f} "
+                    f"roll{q[4]:+5.0f} grip{q[5]:4.0f} mic {mic.last_rms:.3f}"
                 )
                 # Never wider than the terminal: a wrapped line cannot be redrawn in place and scrolls instead.
                 sys.stdout.write("\r\033[K" + line[: shutil.get_terminal_size().columns - 1])
