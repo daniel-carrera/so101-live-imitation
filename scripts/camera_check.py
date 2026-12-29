@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import cv2
 
-from live_imitation.cameras import CameraStream
+from live_imitation.cameras import CameraStream, usb_location
 
 VIEWS = Path(__file__).resolve().parents[1] / "results" / "table" / "views"
 SKIP = "MacBook"
@@ -36,13 +36,6 @@ def list_cameras() -> list[tuple[str, str]]:
     entries = json.loads(res.stdout).get("SPCameraDataType", []) if res.returncode == 0 else []
     return sorted(((str(e.get("_name", "?")), str(e.get("spcamera_unique-id", ""))) for e in entries),
                   key=lambda item: item[1])
-
-
-def usb_location(unique_id: str) -> str:
-    """A USB camera's unique id is its USB location followed by 8 digits of vendor and product."""
-    if not unique_id.startswith("0x") or len(unique_id) < 11:
-        return "?"
-    return f"0x{int(unique_id[2:-8], 16):08x}"
 
 
 def main() -> int:

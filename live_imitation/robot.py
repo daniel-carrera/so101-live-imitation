@@ -11,8 +11,10 @@ Clean, zero-legacy implementation split into two explicit layers:
 
 from __future__ import annotations
 
+import glob
 import json
 import math
+import os
 import select
 import sys
 import termios
@@ -331,6 +333,17 @@ class SO101Rig:
         from lerobot.motors import Motor, MotorNormMode
         from lerobot.motors.feetech import FeetechMotorsBus
         from lerobot.utils.constants import HF_LEROBOT_CALIBRATION
+
+        # An unplugged arm has no port: say which one and stop before anything is opened.
+        missing = [(who, port) for who, port in (("follower", self.cfg.follower_port),
+                                                 ("leader", self.cfg.leader_port))
+                   if not os.path.exists(port)]
+        if missing:
+            for who, port in missing:
+                print(f"The {who} arm is not connected: {port} is missing.")
+            present = sorted(glob.glob("/dev/tty.usbmodem*"))
+            print(f"Arm ports present: {', '.join(present) if present else 'none'}")
+            raise SystemExit(1)
 
         f_cal = self._load_cal(
             HF_LEROBOT_CALIBRATION / "robots" / "so_follower" / f"{self.cfg.follower_id}.json"
