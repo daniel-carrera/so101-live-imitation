@@ -30,3 +30,6 @@ archive/side_quests/*/data/
 config/cloud.env
 cloud_runs/
 cloud_offline_test.json
+
+# Meshes of the arm model (about 14 MB, kept on disk only; see assets/so101_paraflex/SOURCE.md)
+assets/so101_paraflex/assets/

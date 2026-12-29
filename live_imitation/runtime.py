@@ -25,6 +25,7 @@ from live_imitation.evaluation import (
 from live_imitation.model import CURVE_DIM, FrozenDINOv2Small
 from live_imitation.grasp import find_holds
 from live_imitation.guide_window import GuideWindow
+from live_imitation.push_view import PushView
 from live_imitation.placement import Layout, SpotPlan
 from live_imitation.session_io import EpisodeRecorder, episode_record, saved_home, session_summary
 from live_imitation.session_manifest import describe, finish_manifest, write_manifest
@@ -92,6 +93,7 @@ class LiveSessionConfig:
     wrist_cam_idx: int | None = None
     third_cam_idx: int | None = None    # a third camera shown in the viewer and saved per tick as `third`; never fed to the network (-1 = find it)
     wrist_guard: bool = True            # keep the gripper off the arm's own column (live_imitation/wrist_guard.py)
+    push_view: bool = False             # a 3D window of the arm, the leader's command and the push between them (live_imitation/push_view.py)
     sessions_root: Path = Path("./results/sessions")
 
 
@@ -174,6 +176,12 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
         guide_win.start()
     elif cfg.layout_path is not None:
         print("Placement guide off: no empty-table picture (run: python scripts/table_check.py --set-empty)")
+
+    # Push view: the arm, the leader's command and the push between them in 3D (its own process, like the guide).
+    push_win: PushView | None = None
+    if cfg.push_view:
+        push_win = PushView()
+        push_win.start()
 
     # Evaluation: a saved network, frozen, tried a fixed number of times at every spot with no help.
     eval_plan: EvalPlan | None = None
@@ -614,6 +622,8 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
                     elif sm.mode == ControlMode.HUMAN:
                         cmd_q = rig.send_follower(leader_q, follower_q)
                         executor.record_commanded(cmd_q)
+                        if push_win is not None:     # practising outside an episode: the view follows, nothing is recorded
+                            push_win.publish(follower_q, cmd_q, *rig.read_follower_effort())
                     elif going_home_ramp is not None:
                         elapsed = t_start - going_home_t0
                         wp = going_home_ramp.waypoint(elapsed)
@@ -685,6 +695,8 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
 
                     # Passive STS3215 effort telemetry (Present_Load % + Present_Current mA, ~1 ms)
                     loads_pct, currents_ma = rig.read_follower_effort()
+                    if push_win is not None:
+                        push_win.publish(follower_q, cmd_q, loads_pct, currents_ma)
 
                     rec.add(pair_u8, follower_q, cmd_q, h_flag, t_start, loads_pct, currents_ma,
                             keep=int(keeping and h_flag == 0 and sm.mode == ControlMode.AUTO),
@@ -809,6 +821,8 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
             review_win.close()
         if guide_win is not None:
             guide_win.close()
+        if push_win is not None:
+            push_win.close()
         if viewer is not None:
             viewer.close()
         if third_cam is not None:
