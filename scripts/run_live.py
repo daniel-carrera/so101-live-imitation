@@ -42,7 +42,7 @@ def main() -> None:
     p.add_argument("--front-cam", type=int, default=None, help="Override front camera index")
     p.add_argument("--wrist-cam", type=int, default=None, help="Override wrist camera index")
     p.add_argument("--third-cam", type=int, nargs="?", const=-1, default=None,
-                   help="Show a third camera in the viewer only: not recorded, not fed to the network (no index: the other WowRobo camera)")
+                   help="Show a third camera in the viewer and save its frames in each episode file; never fed to the network (no index: the other WowRobo camera)")
     p.add_argument("--layout", type=Path, default=DEFAULT_LAYOUT, help="Placement layout for the guide window (default: six practice + three test spots)")
     p.add_argument("--no-wrist-guard", action="store_true", help="Let the wrist flex into the poses marked as touching the arm's column")
     p.add_argument("--no-guide", action="store_true", help="Disable the placement guide window")

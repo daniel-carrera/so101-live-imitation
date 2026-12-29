@@ -67,7 +67,7 @@ def _viewer_main(shm_name: str, stop_evt, key_q, tile_px: int, title: str, tiles
 
                 sep = np.full((tile_px, 4, 3), 30, dtype=np.uint8)
                 parts = []
-                for k, lbl in enumerate(("FRONT 140x140", "WRIST 140x140", "THIRD (view only)")[:tiles]):
+                for k, lbl in enumerate(("FRONT 140x140", "WRIST 140x140", "THIRD (not in network)")[:tiles]):
                     bgr = cv2.cvtColor(pair_rgb[k], cv2.COLOR_RGB2BGR)
                     img = cv2.resize(bgr, (tile_px, tile_px), interpolation=cv2.INTER_LINEAR)
                     cv2.rectangle(img, (0, 0), (170, 22), (20, 20, 24), -1)

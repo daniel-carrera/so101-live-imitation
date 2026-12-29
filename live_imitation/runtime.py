@@ -90,7 +90,7 @@ class LiveSessionConfig:
     release_on_exit: bool = False
     front_cam_idx: int | None = None
     wrist_cam_idx: int | None = None
-    third_cam_idx: int | None = None    # a third camera shown in the viewer only: not recorded, not fed to the network (-1 = find it)
+    third_cam_idx: int | None = None    # a third camera shown in the viewer and saved per tick as `third`; never fed to the network (-1 = find it)
     wrist_guard: bool = True            # keep the gripper off the arm's own column (live_imitation/wrist_guard.py)
     sessions_root: Path = Path("./results/sessions")
 
@@ -151,7 +151,7 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
             if not others:
                 raise SystemExit(f"--third-cam: no second {WRIST_NAME} camera found (found: {names})")
             t_idx = others[0]
-        print(f"Third camera, shown only: [{t_idx}] {names[t_idx]}")
+        print(f"Third camera, shown and recorded, not fed to the network: [{t_idx}] {names[t_idx]}")
         third_cam = CameraStream("third", t_idx, size=140)
         third_cam.start()
     if cfg.cam_warmup_s > 0:
@@ -688,7 +688,8 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
 
                     rec.add(pair_u8, follower_q, cmd_q, h_flag, t_start, loads_pct, currents_ma,
                             keep=int(keeping and h_flag == 0 and sm.mode == ControlMode.AUTO),
-                            target=target_q if network_drove else None)
+                            target=target_q if network_drove else None,
+                            third=third_cam.latest().rgb if third_cam is not None else None)
                     if eval_plan is not None and len(rec) >= limit_ticks:
                         end_try("time_limit", None, follower_q, t_start)
 
