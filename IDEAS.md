@@ -103,3 +103,18 @@ leave one line here pointing to it.
 - **Idea:** a session and evaluation on the hexagon layout (`config/layouts/hexagon_6_3.json`)
   to see whether orange-on-orange matters in practice.
 - **Status:** not decided.
+
+### 13. Reinforcement learning seeded by the demonstrations
+- **Idea:** use the first demonstrations as a seed, then let the arm improve by trial. Three
+  forms: (a) train in a simulated copy of the table and feed the simulated successes into the
+  live buffer; (b) reinforcement learning on the real arm, seeded with demonstrations and
+  corrected by takeovers, for the short stage-two push; (c) keep the network's own successful
+  real episodes as training data, with success detected automatically (for example the
+  adapter reporting a network link).
+- **How it came up:** Daniel, 2026-12-28, after the Ethernet insertion scored 0 of 16 and the
+  task was split in two (Gate 12, code `9a021bd`).
+- **First read (not tested):** (a) is the hardest: a loose cable, soft jaws and a latch are
+  poorly simulated, and simulated pictures do not look like the real cameras to DINOv2.
+  (b) and (c) need no simulation; both need an automatic success signal and limits on how
+  hard the arm may push while it explores.
+- **Status:** not decided. Stage one comes first.
