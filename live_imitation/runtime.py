@@ -18,7 +18,7 @@ import numpy as np
 import torch
 
 from live_imitation.buffer import CachedPatchBuffer, EpisodeArchiver, EpisodeData, training_ticks
-from live_imitation.cameras import DualCameraRig, discover_macos_cameras
+from live_imitation.cameras import WRIST_NAME, CameraStream, DualCameraRig, discover_macos_cameras
 from live_imitation.evaluation import (
     NOT_JUDGED, EvalLog, EvalPlan, JudgeWorker, Try, Verdict, evaluated_name, read_tries, summarize, task_rule,
 )
@@ -90,6 +90,7 @@ class LiveSessionConfig:
     release_on_exit: bool = False
     front_cam_idx: int | None = None
     wrist_cam_idx: int | None = None
+    third_cam_idx: int | None = None    # a third camera shown in the viewer only: not recorded, not fed to the network (-1 = find it)
     wrist_guard: bool = True            # keep the gripper off the arm's own column (live_imitation/wrist_guard.py)
     sessions_root: Path = Path("./results/sessions")
 
@@ -142,13 +143,24 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
     print(f"Opening cameras: front=[{f_idx}] {names[f_idx]}, wrist=[{w_idx}] {names[w_idx]}...")
     cams = DualCameraRig(f_idx, w_idx, size=140)
     cams.start()
+    third_cam: CameraStream | None = None
+    if cfg.third_cam_idx is not None:
+        t_idx = cfg.third_cam_idx
+        if t_idx < 0:   # find it: the other camera with the wrist camera's name
+            others = [i for i, n in enumerate(names) if n == WRIST_NAME and i != w_idx]
+            if not others:
+                raise SystemExit(f"--third-cam: no second {WRIST_NAME} camera found (found: {names})")
+            t_idx = others[0]
+        print(f"Third camera, shown only: [{t_idx}] {names[t_idx]}")
+        third_cam = CameraStream("third", t_idx, size=140)
+        third_cam.start()
     if cfg.cam_warmup_s > 0:
         print(f"Warming up camera autofocus ({cfg.cam_warmup_s:.1f}s)...")
         time.sleep(cfg.cam_warmup_s)
 
     viewer: NetViewDisplay | None = None
     if cfg.show_view:
-        viewer = NetViewDisplay(tile_px=420)
+        viewer = NetViewDisplay(tile_px=420, tiles=3) if third_cam is not None else NetViewDisplay(tile_px=420)
         viewer.start()
         init_pair, _ = cams.get_pair()
         viewer.publish(init_pair, MODE_STANDBY, "Loading model & calibrating mic...")
@@ -753,7 +765,10 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
                     held = getattr(rig, "wrist_held_deg", 0.0)
                     if held > 0.5:   # the follower's wrist is not where it was asked to be: say why
                         v_banner = f"WRIST GUARD (-{held:.0f} deg) | {v_banner}"
-                    viewer.publish(pair_u8, v_mode, v_banner, telemetry)
+                    if third_cam is not None:
+                        viewer.publish(pair_u8, v_mode, v_banner, telemetry, third=third_cam.latest().rgb)
+                    else:
+                        viewer.publish(pair_u8, v_mode, v_banner, telemetry)
                 if guide_win is not None and not in_episode:
                     guide_win.show(cams.front.latest().raw_bgr, shown_plan.number)
                 if in_review is not None:
@@ -795,6 +810,8 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
             guide_win.close()
         if viewer is not None:
             viewer.close()
+        if third_cam is not None:
+            third_cam.close()
         cams.close()
         arm_state = rig.shutdown(release_torque=cfg.release_on_exit)
         print(f"\nShutdown complete: leader=torque-off, follower={arm_state}")

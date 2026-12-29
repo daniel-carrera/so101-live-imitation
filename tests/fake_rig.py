@@ -170,6 +170,6 @@ class FakeViewer:
     def poll_keys(self) -> list[str]:
         return []
 
-    def publish(self, pair_rgb, mode, banner: str, telemetry: str = "") -> None:
+    def publish(self, pair_rgb, mode, banner: str, telemetry: str = "", third=None) -> None:
         if not FakeViewer.banners or FakeViewer.banners[-1] != banner:
             FakeViewer.banners.append(banner)
