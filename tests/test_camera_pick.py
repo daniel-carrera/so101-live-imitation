@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The wrist camera is picked by USB port when two cameras share its name; an unplugged arm stops cleanly."""
+"""Camera plumbing: the tear check skips border rows. The wrist camera is picked by USB port when two cameras share its name; an unplugged arm stops cleanly."""
 from __future__ import annotations
 
 import sys
@@ -32,4 +32,13 @@ except SystemExit as stop:
     assert stop.code == 1
 else:
     raise AssertionError("an unplugged arm must stop the session")
+
+# Tear check: a dark edge along the picture's last row is scenery, a jump in the middle is a tear.
+import numpy as np
+from live_imitation.cameras import detect_tear
+table = np.full((140, 140, 3), 160, np.uint8)
+edge = table.copy(); edge[139] = 60
+assert detect_tear(edge, table) == (False, False)
+torn = table.copy(); torn[70:] = 40
+assert detect_tear(torn, table) == (True, False)
 print("ok: wrist camera by port, unplugged arm stops cleanly")

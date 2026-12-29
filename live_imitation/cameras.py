@@ -17,6 +17,7 @@ import numpy as np
 
 FRONT_NAME = "HD Pro Webcam C920"
 WRIST_NAME = "USB2.0_CAM1"
+TEAR_BORDER_ROWS = 3   # rows at the top and bottom of the 140 px picture the tear check skips
 WRIST_USB_LOCATION = "0x01140000"   # port the wrist camera is on; scripts/camera_check.py lists them
 
 
@@ -95,6 +96,9 @@ def detect_tear(rgb: np.ndarray, prev_rgb: np.ndarray | None) -> tuple[bool, boo
         return False, True
     # Horizontal tear check: compare adjacent row jumps against median row jump
     row_diff = np.abs(rgb[1:].astype(np.int16) - rgb[:-1].astype(np.int16)).mean(axis=(1, 2))
+    # The outermost rows are left out: a scene edge at the picture's border (the table's dark
+    # front edge) is a steady jump there, and a tear only matters inside the picture.
+    row_diff = row_diff[TEAR_BORDER_ROWS:-TEAR_BORDER_ROWS]
     med = float(np.median(row_diff))
     mx = float(row_diff.max())
     # A clean 140x140 scene rarely has a single scanline jump > 65 while median < 12
