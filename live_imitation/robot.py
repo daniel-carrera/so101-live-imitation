@@ -289,6 +289,7 @@ class RigConfig:
     leader_id: str = "my_leader"
     max_step_deg: float = 15.0
     follower_accel: int = 254  # STS3215 stock; 40 was used in session 225010
+    elbow_torque_limit: int = 600  # the elbow servo's own ceiling, out of 1000 (1000 = none). Set at every start; a power cycle clears it
     leader_max_step_deg: float = 10.0
     leader_p_gain: int = 20
     leader_max_torque: int = 850
@@ -424,6 +425,14 @@ class SO101Rig:
 
         if not self._seed_goal_raw(self.follower_bus):
             raise RuntimeError("Failed to verify follower Goal_Position seed — refusing to enable torque!")
+
+        # The elbow does the pushing in an insertion and nothing else limited how hard: its gears were damaged at
+        # 1.8 A on 29 Dec. Torque_Limit is the servo's own ceiling on its drive, so it holds whatever is commanded.
+        self.follower_bus.write("Torque_Limit", "elbow_flex", int(self.cfg.elbow_torque_limit), normalize=False)
+        set_to = int(self.follower_bus.read("Torque_Limit", "elbow_flex", normalize=False))
+        if set_to != int(self.cfg.elbow_torque_limit):
+            raise RuntimeError(f"Elbow torque limit reads {set_to}, not {self.cfg.elbow_torque_limit} — refusing to enable torque!")
+        print(f"Elbow torque limit: {set_to / 10:.0f}% of full drive")
 
         # STS3215 SRAM register (addr 41): 1 kHz internal trapezoidal motion profiler.
         for j in JOINT_NAMES:

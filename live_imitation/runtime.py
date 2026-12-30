@@ -94,6 +94,7 @@ class LiveSessionConfig:
     wrist_cam_idx: int | None = None
     third_cam_idx: int | None = None    # a third camera shown in the viewer and saved per tick as `third`; never fed to the network (-1 = find it)
     wrist_guard: bool = True            # keep the gripper off the arm's own column (live_imitation/wrist_guard.py)
+    elbow_torque_limit: int = 600       # the elbow servo's ceiling on its own drive, out of 1000 (RigConfig)
     standby_log: bool = True            # save telemetry for every tick outside an episode (live_imitation/standby_log.py)
     push_view: bool = False             # a 3D window of the arm, the leader's command and the push between them (live_imitation/push_view.py)
     sessions_root: Path = Path("./results/sessions")
@@ -241,7 +242,8 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
     print("Metal shaders warmed up.")
 
     # 3. Connect SO-101 leader & follower + calibrate MacBook mic.
-    rig = SO101Rig(RigConfig(max_step_deg=cfg.max_step_deg, follower_accel=cfg.follower_accel, wrist_guard=cfg.wrist_guard))
+    rig = SO101Rig(RigConfig(max_step_deg=cfg.max_step_deg, follower_accel=cfg.follower_accel, wrist_guard=cfg.wrist_guard,
+                              elbow_torque_limit=cfg.elbow_torque_limit))
     sm = TakeoverStateMachine(sync_speed_dps=cfg.sync_speed_dps)
     if cfg.vision.startswith("paper"):   # the paper's policy: the paper's own smoothing, limits and choice of candidate
         from live_imitation.paper_executor import PaperChunkExecutor
@@ -389,8 +391,13 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
         rig.disable_leader_torque()
         sm.exit_to_auto()
         mic.disarm()
-        # Preserve executor.last_cmd so bootstrap tick keeps exact gravity-comp Goal_Position!
-        executor.clear_chunk()
+        if in_episode:
+            # Preserve executor.last_cmd so bootstrap tick keeps exact gravity-comp Goal_Position!
+            executor.clear_chunk()
+        else:
+            # Outside an episode the arm lets go: it holds where it IS, not where the leader last pointed. A push
+            # that was under way stops here, instead of being held at full lead until someone notices.
+            executor.reset(rig.send_follower(fq, fq))
         log_event("HOLDING [you start]: the network does not drive this episode ('w' / 'f' ends it)" if human_start and in_episode else msg)
 
     def stop_keeping(why: str, trim: bool = True) -> None:

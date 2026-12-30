@@ -32,6 +32,7 @@ def main() -> None:
     p.add_argument("--goal-time", type=float, default=1.0, help="Ticks the arm takes to reach each of the network's targets, as the paper's --goal-time (theirs: 2; default 1 = off). Higher is smoother and lags more")
     p.add_argument("--max-step", type=float, default=15.0, help="Hard per-step follower clamp in deg (default 15.0)")
     p.add_argument("--follower-accel", type=int, default=254, help="STS3215 follower Acceleration register 0-254 (default 254 = stock; 40 was used in session 225010)")
+    p.add_argument("--elbow-torque", type=int, default=600, help="The elbow servo's ceiling on its own drive, 0-1000 (default 600 = 60%%; 1000 = no ceiling)")
     p.add_argument("--sync-speed", type=float, default=65.0, help="Leader active sync speed deg/s (default 65)")
     p.add_argument("--cam-warmup", type=float, default=2.0, help="Camera autofocus warmup seconds (default 2.0)")
     p.add_argument("--mic-thresh", type=float, default=None, help="Manual mic RMS threshold (omit to calibrate)")
@@ -96,7 +97,7 @@ def main() -> None:
         wrist_cam_idx=args.wrist_cam,
         third_cam_idx=args.third_cam,
         wrist_guard=not args.no_wrist_guard,
-        push_view=args.push_view,
+        push_view=args.push_view, elbow_torque_limit=args.elbow_torque,
     )
     run_live_session(cfg)
 

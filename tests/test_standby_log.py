@@ -45,6 +45,23 @@ def test_the_live_loop_writes_it():
     assert np.all(np.diff(got["t_s"]) > 0)
 
 
+def test_the_arm_lets_go_when_a_manual_move_ends_outside_an_episode():
+    """Hand-back outside an episode: the goal held is where the arm is, not where the leader last pointed."""
+    from fake_rig import Script
+    from test_live_loop_dry_run import run
+    script = Script(keys={5: " ", 30: " ", 80: " ", 100: "q"}, driving=[(30, 80)])   # sync, go, hand back, quit
+    _, _, session = run(script)
+    got = read(session / "standby_telemetry.csv")
+    manual = np.flatnonzero(got["mode"] == "MANUAL")
+    assert len(manual) > 20, "the manual move was logged"
+    ahead = np.abs(got["cmd"][manual] - got["follower"][manual]).max()
+    assert ahead > 1.0, "during the move the command runs ahead of the arm"
+    held = manual[-1] + 1
+    assert got["mode"][held] == "HOLDING"
+    assert np.allclose(got["cmd"][held], got["follower"][held], atol=0.01), "on hand-back the goal is where the arm is"
+    assert np.allclose(got["cmd"][held:], got["cmd"][held], atol=0.01), "and it stays there"
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):
