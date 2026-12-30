@@ -7,6 +7,8 @@ four minutes. Each check here would have stopped that on its own.
 
   startup_problems   before torque: every joint in its range, in position mode, the servo's saved
                      zero and limits equal to the calibration file, nothing drawing current.
+  rest_pose_problems before torque: the joints that rest on a stop read what they always read at rest.
+                     Catches a horn put back one tooth off, which is still inside the range.
   hold_problems      the first second after torque: no joint may pull hard just to hold still.
   StallWatch         while running: a joint that draws a lot for seconds without moving.
   set_elbow_cutout   in the servo itself: it drops its own torque when overloaded, which still
@@ -17,13 +19,16 @@ Everything takes the bus as an argument, so the tests run it against a fake one.
 
 from __future__ import annotations
 
+import json
 import time
+from pathlib import Path
 
 import numpy as np
 
 TICKS_PER_DEG = 4096 / 360.0
 MA_PER_UNIT = 6.5
 RANGE_SLACK_DEG = 3.0        # a joint resting on its end stop reads a little past the calibrated limit
+REST_POSE_FILE = Path(__file__).resolve().parents[1] / "config" / "rest_pose.json"
 IDLE_MA = 60.0               # with torque off a servo draws nothing; more than this means something is driving it
 
 
@@ -52,6 +57,20 @@ def startup_problems(bus, calibration: dict, joints: tuple[str, ...], num_retry:
         ma = (int(current[j]) & 0x7FFF) * MA_PER_UNIT
         if torque[j] == 0 and ma > IDLE_MA:
             problems.append(f"{j} draws {ma:.0f} mA with its torque off.")
+    return problems
+
+
+def rest_pose_problems(position_deg, joints: tuple[str, ...], reference: dict | None = None) -> list[str]:
+    """position_deg: the follower's reading, in the calibration's degrees, with the arm folded at rest."""
+    if reference is None:
+        reference = json.loads(REST_POSE_FILE.read_text())["joints"]
+    problems = []
+    for j, want in reference.items():
+        got = float(position_deg[joints.index(j)])
+        if abs(got - want["deg"]) > want["tol"]:
+            problems.append(f"{j} reads {got:.1f} deg; at rest it reads {want['deg']:.1f} (within {want['tol']:.0f}). "
+                            f"If the arm is folded at rest, its zero has moved: re-zero it. "
+                            f"If the arm is just not at rest, fold it, or pass --not-at-rest.")
     return problems
 
 
@@ -98,6 +117,17 @@ class StallWatch:
         return self._relax_until > self._clock()
 
 
+PROTECTION_REGISTERS = ("Max_Torque_Limit", "Torque_Limit", "Overload_Torque", "Protective_Torque", "Protection_Time",
+                        "Protection_Current", "Over_Current_Protection_Time")
+
+
+def protection_registers(bus, joint: str) -> dict[str, int]:
+    """Read-only: how this servo is set to protect itself."""
+    return {name: int(bus.read(name, joint, normalize=False)) for name in PROTECTION_REGISTERS}
+
+
+# NOT applied by default (RigConfig.elbow_cutout): what these registers do has not been confirmed on a servo yet.
+# scripts/servo_bench.py is the test. Until it has been run, the program's own checks are what protect the elbow.
 # The servo's own overload cut-out for the elbow. Overload_Torque must sit BELOW the torque ceiling, or a
 # stall at the ceiling never reaches it (that is what let the 30 Dec stall run for minutes at a 60% ceiling).
 ELBOW_CUTOUT = {"Overload_Torque": 50,       # % load that counts as overloaded

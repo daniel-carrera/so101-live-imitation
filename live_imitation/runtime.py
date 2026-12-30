@@ -96,6 +96,7 @@ class LiveSessionConfig:
     wrist_cam_idx: int | None = None
     third_cam_idx: int | None = None    # a third camera shown in the viewer and saved per tick as `third`; never fed to the network (-1 = find it)
     wrist_guard: bool = True            # keep the gripper off the arm's own column (live_imitation/wrist_guard.py)
+    rest_check: bool = True             # refuse to start unless the arm reads like an arm folded at rest (RigConfig)
     elbow_torque_limit: int = 600       # the elbow servo's ceiling on its own drive, out of 1000 (RigConfig)
     standby_log: bool = True            # save telemetry for every tick outside an episode (live_imitation/standby_log.py)
     push_view: bool = False             # a 3D window of the arm, the leader's command and the push between them (live_imitation/push_view.py)
@@ -245,7 +246,7 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
 
     # 3. Connect SO-101 leader & follower + calibrate MacBook mic.
     rig = SO101Rig(RigConfig(max_step_deg=cfg.max_step_deg, follower_accel=cfg.follower_accel, wrist_guard=cfg.wrist_guard,
-                              elbow_torque_limit=cfg.elbow_torque_limit))
+                              elbow_torque_limit=cfg.elbow_torque_limit, rest_check=cfg.rest_check))
     sm = TakeoverStateMachine(sync_speed_dps=cfg.sync_speed_dps)
     if cfg.vision.startswith("paper"):   # the paper's policy: the paper's own smoothing, limits and choice of candidate
         from live_imitation.paper_executor import PaperChunkExecutor

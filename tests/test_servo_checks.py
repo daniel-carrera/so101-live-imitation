@@ -11,8 +11,10 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from live_imitation.robot import JOINT_NAMES, SO101Rig
-from live_imitation.servo_checks import ELBOW_CUTOUT, StallWatch, hold_problems, set_elbow_cutout, startup_problems
+from live_imitation.robot import JOINT_NAMES, SO101Rig, StallShutdown
+from live_imitation.servo_checks import (
+    ELBOW_CUTOUT, StallWatch, hold_problems, rest_pose_problems, set_elbow_cutout, startup_problems,
+)
 
 CAL = {j: SimpleNamespace(homing_offset=100 + i, range_min=889, range_max=3107) for i, j in enumerate(JOINT_NAMES)}
 
@@ -88,6 +90,43 @@ def test_the_rig_never_enables_torque_on_the_thirtieth():
         rig.enable_follower_safe()
         raise AssertionError("torque was enabled")
     except SystemExit:
+        pass
+    assert all(r["Torque_Enable"] == 0 for r in rig.follower_bus.reg.values())
+
+
+REST = np.array([-7.4, -101.5, 95.5, 53.1, 107.0, 0.0])     # the arm folded at rest, as it read on 30 Dec (elbow as it should have)
+
+
+def test_an_arm_at_rest_passes_and_the_wrist_is_free_to_differ():
+    assert rest_pose_problems(REST, JOINT_NAMES) == []
+    other_wrist = REST.copy()
+    other_wrist[3:5] = (38.0, -90.0)
+    assert rest_pose_problems(other_wrist, JOINT_NAMES) == []
+
+
+def test_a_horn_one_tooth_off_is_caught_on_each_joint_that_has_a_reference():
+    for i, joint in ((0, "shoulder_pan"), (1, "shoulder_lift"), (2, "elbow_flex")):
+        for tooth in (14.4, -14.4):
+            q = REST.copy()
+            q[i] += tooth
+            problems = rest_pose_problems(q, JOINT_NAMES)
+            assert len(problems) == 1 and joint in problems[0], (joint, tooth, problems)
+
+
+def test_a_joint_that_keeps_stalling_switches_the_arm_off():
+    rig = SO101Rig()
+    rig.follower_bus = FakeBus()
+    for r in rig.follower_bus.reg.values():
+        r["Torque_Enable"] = 1
+    rig._present_q = np.zeros(6, dtype=np.float32)
+    rig.stall_watch = SimpleNamespace(update=lambda q, ma: ["elbow_flex"])     # stalls on every look
+    rig._watch_for_stalls(np.zeros(6))
+    rig._watch_for_stalls(np.zeros(6))
+    assert rig.follower_bus.reg["elbow_flex"]["Torque_Enable"] == 1, "two stalls: eased back, still powered"
+    try:
+        rig._watch_for_stalls(np.zeros(6))
+        raise AssertionError("a third stall in 30 s did not stop the arm")
+    except StallShutdown:
         pass
     assert all(r["Torque_Enable"] == 0 for r in rig.follower_bus.reg.values())
 

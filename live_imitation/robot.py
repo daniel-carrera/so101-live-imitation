@@ -28,7 +28,9 @@ from pathlib import Path
 import numpy as np
 
 from live_imitation.contact_capture import CONTACTS_FILE
-from live_imitation.servo_checks import StallWatch, hold_problems, set_elbow_cutout, startup_problems
+from live_imitation.servo_checks import (
+    StallWatch, hold_problems, protection_registers, rest_pose_problems, set_elbow_cutout, startup_problems,
+)
 from live_imitation.wrist_guard import guard_wrist, load_guard
 
 JOINT_NAMES = (
@@ -290,6 +292,8 @@ class RigConfig:
     leader_id: str = "my_leader"
     max_step_deg: float = 15.0
     follower_accel: int = 254  # STS3215 stock; 40 was used in session 225010
+    rest_check: bool = True        # at startup the joints that rest on a stop must read their rest values (config/rest_pose.json)
+    elbow_cutout: bool = False     # write the elbow's overload cut-out into the servo. Off until scripts/servo_bench.py confirms what it does
     hold_check_ma: float = 500.0   # first second after torque on: a joint drawing more than this just to hold still stops the start
     stall_ma: float = 700.0        # while running: a joint above this for stall_s without moving is commanded to where it is
     stall_s: float = 3.0
@@ -300,6 +304,10 @@ class RigConfig:
     leader_accel: int = 25
     num_retry: int = 3
     wrist_guard: bool = True  # keep the gripper off the arm's own column (live_imitation/wrist_guard.py)
+
+
+class StallShutdown(RuntimeError):
+    """A joint kept stalling, so the follower was switched off. The session ends through its normal exit path."""
 
 
 class SO101Rig:
@@ -330,6 +338,7 @@ class SO101Rig:
         self.stall_watch = StallWatch(arm, limit_ma=self.cfg.stall_ma, hold_s=self.cfg.stall_s)
         self._present_q: np.ndarray | None = None   # the follower's last read position, for the stall watch
         self._follower_cal = None
+        self._stall_times: dict[str, list[float]] = {}
 
     @staticmethod
     def _load_cal(path: Path):
@@ -424,6 +433,15 @@ class SO101Rig:
             for line in problems:
                 print(f"  - {line}")
             raise SystemExit(1)
+        if self.cfg.rest_check:
+            problems = rest_pose_problems(self.read_follower(), JOINT_NAMES)
+            if problems:
+                print("\nThe follower does not read like an arm at rest. Torque stays off.")
+                for line in problems:
+                    print(f"  - {line}")
+                raise SystemExit(1)
+        else:
+            print("[WARN] Rest-pose check skipped (--not-at-rest): a horn one tooth off would not be noticed.")
 
         tq = self.follower_bus.sync_read("Torque_Enable", normalize=False, num_retry=self.cfg.num_retry)
         p_g = self.follower_bus.sync_read("P_Coefficient", normalize=False, num_retry=self.cfg.num_retry)
@@ -452,8 +470,11 @@ class SO101Rig:
         if set_to != int(self.cfg.elbow_torque_limit):
             raise RuntimeError(f"Elbow torque limit reads {set_to}, not {self.cfg.elbow_torque_limit} — refusing to enable torque!")
         print(f"Elbow torque limit: {set_to / 10:.0f}% of full drive")
-        for line in set_elbow_cutout(self.follower_bus, int(self.cfg.elbow_torque_limit)):
-            print(line)
+        if self.cfg.elbow_cutout:
+            for line in set_elbow_cutout(self.follower_bus, int(self.cfg.elbow_torque_limit)):
+                print(line)
+        else:
+            print(f"Elbow's own protection settings (read only): {protection_registers(self.follower_bus, 'elbow_flex')}")
 
         # STS3215 SRAM register (addr 41): 1 kHz internal trapezoidal motion profiler.
         for j in JOINT_NAMES:
@@ -534,6 +555,14 @@ class SO101Rig:
                 pass
             print(f"\n[STALL] {j} drew over {self.cfg.stall_ma:.0f} mA for {self.cfg.stall_s:g} s without moving: "
                   f"its command is eased back for a second.", flush=True)
+            # Easing the command only helps if the command was the cause. A joint that stalls again and again is
+            # being driven by something else (30 Dec: the servo's own limits), so the arm is switched off.
+            now = time.monotonic()
+            recent = [t for t in self._stall_times.get(j, []) if now - t < 30.0] + [now]
+            self._stall_times[j] = recent
+            if len(recent) >= 3:
+                self.release_follower()
+                raise StallShutdown(f"{j} stalled {len(recent)} times in 30 s: the follower's torque has been switched off.")
 
     def read_follower_effort(self, watch: bool = True) -> tuple[np.ndarray, np.ndarray]:
         """Passive read of STS3215 Present_Load (% torque, signed) & Present_Current (mA).
@@ -554,12 +583,12 @@ class SO101Rig:
                 [(raw_curr[j] & 0x7FFF) * 6.5 for j in JOINT_NAMES],
                 dtype=np.float32,
             )
-            if watch:
-                self._watch_for_stalls(currents)
-            return loads, currents
         except Exception:
             nan6 = np.full(NUM_JOINTS, np.nan, dtype=np.float32)
             return nan6, nan6
+        if watch:
+            self._watch_for_stalls(currents)     # outside the try: a stall shutdown must reach the loop
+        return loads, currents
 
     def read_leader(self) -> np.ndarray:
         pos = self.leader_bus.sync_read(
