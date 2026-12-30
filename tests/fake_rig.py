@@ -67,7 +67,7 @@ class FakeRig:
         self.leader = np.asarray(cmd, dtype=np.float32).copy()
         return cmd
 
-    def shutdown(self, release_torque: bool = False) -> str:
+    def shutdown(self, release_torque: bool = True) -> str:
         self.shut_down = True
         return "torque-off" if release_torque else "holding"
 

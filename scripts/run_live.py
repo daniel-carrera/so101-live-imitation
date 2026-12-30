@@ -39,7 +39,6 @@ def main() -> None:
     p.add_argument("--mic-device", default=None, help="Audio input device name/index (default MacBook Pro Mic)")
     p.add_argument("--no-mic", action="store_true", help="Disable voice trigger (Spacebar only)")
     p.add_argument("--no-view", action="store_true", help="Disable side-by-side 140x140 network viewer window")
-    p.add_argument("--release-on-exit", action="store_true", help="Disable follower torque on exit (SUPPORT ARM!)")
     p.add_argument("--front-cam", type=int, default=None, help="Override front camera index")
     p.add_argument("--wrist-cam", type=int, default=None, help="Override wrist camera index")
     p.add_argument("--third-cam", type=int, nargs="?", const=-1, default=None,
@@ -92,7 +91,6 @@ def main() -> None:
         home_from=args.home_from,
         purpose=args.purpose or ("eval" if args.eval else "unspecified"),
         note=args.note,
-        release_on_exit=args.release_on_exit,
         front_cam_idx=args.front_cam,
         wrist_cam_idx=args.wrist_cam,
         third_cam_idx=args.third_cam,

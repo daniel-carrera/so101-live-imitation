@@ -7,7 +7,10 @@ with it: see live_imitation/trainer.py.
 
 from __future__ import annotations
 
+import atexit
 import json
+import signal
+import sys
 import threading
 import time
 from dataclasses import asdict, dataclass
@@ -89,7 +92,6 @@ class LiveSessionConfig:
     home_from: Path | None = None  # a saved session whose Home pose this one uses ('g' glides there); an evaluation uses the tested session's
     purpose: str = "unspecified"  # what this session is for, e.g. demos, baseline, eval (kept in the manifest)
     note: str = ""
-    release_on_exit: bool = False
     front_cam_idx: int | None = None
     wrist_cam_idx: int | None = None
     third_cam_idx: int | None = None    # a third camera shown in the viewer and saved per tick as `third`; never fed to the network (-1 = find it)
@@ -256,6 +258,13 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
     )
 
     print("Connecting to SO-101 leader & follower...")
+    # From here on, however this process ends (quit, Ctrl-C, an error, a kill), both arms go limp.
+    # shutdown() is safe to call twice, so the normal exit below and this one do not clash.
+    atexit.register(lambda: rig.shutdown())
+    try:
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
+    except ValueError:       # not the main thread (a test harness): the normal exit path still runs
+        pass
     rig.connect()
 
     mic_cal_stats: dict | None = None
@@ -303,7 +312,7 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
         "    w          : mark SUCCESS (y=1) immediately (even from HUMAN!) -> STANDBY\n"
         "    f          : mark FAIL    (y=0) & archive only                -> STANDBY\n"
         "    k          : (--learn approved) keep the network's driving for training; k again to stop\n"
-        "  q / Ctrl-C   : save checkpoint & safe shutdown (leader limp, follower holding)\n"
+        "  q / Ctrl-C   : save checkpoint & safe shutdown (both arms go limp: SUPPORT THE ARM)\n"
     )
 
     dt_target = 1.0 / cfg.hz
@@ -648,7 +657,7 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
                                 log_event("At Home pose — reset object and press 'n' (or Enter)")
                     # Outside an episode nothing is recorded, so every tick's telemetry goes to the standby log.
                     manual = sm.mode == ControlMode.HUMAN
-                    if standby_log is not None or (push_win is not None and manual):
+                    if True:    # read on every tick, logged or not: this read is also what feeds the rig's stall watch
                         loads_pct, currents_ma = rig.read_follower_effort()
                         if standby_log is not None:
                             what = ("SYNCING" if sm.mode == ControlMode.SYNCING else "MANUAL" if manual
@@ -856,7 +865,7 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
         if third_cam is not None:
             third_cam.close()
         cams.close()
-        arm_state = rig.shutdown(release_torque=cfg.release_on_exit)
+        arm_state = rig.shutdown()
         print(f"\nShutdown complete: leader=torque-off, follower={arm_state}")
 
     summary = session_summary(

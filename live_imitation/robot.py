@@ -28,6 +28,7 @@ from pathlib import Path
 import numpy as np
 
 from live_imitation.contact_capture import CONTACTS_FILE
+from live_imitation.servo_checks import StallWatch, hold_problems, set_elbow_cutout, startup_problems
 from live_imitation.wrist_guard import guard_wrist, load_guard
 
 JOINT_NAMES = (
@@ -289,6 +290,9 @@ class RigConfig:
     leader_id: str = "my_leader"
     max_step_deg: float = 15.0
     follower_accel: int = 254  # STS3215 stock; 40 was used in session 225010
+    hold_check_ma: float = 500.0   # first second after torque on: a joint drawing more than this just to hold still stops the start
+    stall_ma: float = 700.0        # while running: a joint above this for stall_s without moving is commanded to where it is
+    stall_s: float = 3.0
     elbow_torque_limit: int = 600  # the elbow servo's own ceiling, out of 1000 (1000 = none). Set at every start; a power cycle clears it
     leader_max_step_deg: float = 10.0
     leader_p_gain: int = 20
@@ -307,8 +311,10 @@ class SO101Rig:
          and verifies exact tick readback.
       3. Leader sync uses soft PID (`P=12`), `Max_Torque_Limit=500`, and low servo `Acceleration=20`
          so it glides smoothly and safely, and ALWAYS drops leader torque on exit or entering HUMAN.
-      4. On shutdown, follower re-seeds raw `Goal_Position <- Present_Position` and keeps torque
-         enabled by default (`release_torque=False`) so an extended arm never drops.
+      4. Torque is never enabled on a follower that fails `servo_checks.startup_problems`, and is cut
+         again if a joint pulls hard in the first second (`hold_problems`).
+      5. On shutdown both arms go limp. A servo left holding keeps driving after the program is gone:
+         that burnt out the elbow on 30 Dec 2026.
     """
 
     def __init__(self, cfg: RigConfig | None = None):
@@ -320,6 +326,10 @@ class SO101Rig:
         self._leader_configured = False
         self.wrist_guard = None       # set in connect() when the contact poses have been marked
         self.wrist_held_deg = 0.0     # how far the guard held the wrist back on the last command (0 = it did nothing)
+        arm = JOINT_NAMES[:-1]        # the gripper squeezes things for seconds by design, and has its own limits in the servo
+        self.stall_watch = StallWatch(arm, limit_ma=self.cfg.stall_ma, hold_s=self.cfg.stall_s)
+        self._present_q: np.ndarray | None = None   # the follower's last read position, for the stall watch
+        self._follower_cal = None
 
     @staticmethod
     def _load_cal(path: Path):
@@ -377,6 +387,7 @@ class SO101Rig:
         self.leader_bus = FeetechMotorsBus(
             port=self.cfg.leader_port, motors=make_motors(), calibration=l_cal
         )
+        self._follower_cal = f_cal
         self.follower_bus.connect(handshake=True)
         self.leader_bus.connect(handshake=True)
 
@@ -406,6 +417,14 @@ class SO101Rig:
         if self.follower_bus is None:
             raise RuntimeError("Call connect() before enable_follower_safe()")
 
+        # Nothing below may run on an arm that is not where its calibration says: see servo_checks.py.
+        problems = startup_problems(self.follower_bus, self._follower_cal, JOINT_NAMES, self.cfg.num_retry)
+        if problems:
+            print("\nThe follower is NOT safe to power. Torque stays off.")
+            for line in problems:
+                print(f"  - {line}")
+            raise SystemExit(1)
+
         tq = self.follower_bus.sync_read("Torque_Enable", normalize=False, num_retry=self.cfg.num_retry)
         p_g = self.follower_bus.sync_read("P_Coefficient", normalize=False, num_retry=self.cfg.num_retry)
         i_g = self.follower_bus.sync_read("I_Coefficient", normalize=False, num_retry=self.cfg.num_retry)
@@ -433,6 +452,8 @@ class SO101Rig:
         if set_to != int(self.cfg.elbow_torque_limit):
             raise RuntimeError(f"Elbow torque limit reads {set_to}, not {self.cfg.elbow_torque_limit} — refusing to enable torque!")
         print(f"Elbow torque limit: {set_to / 10:.0f}% of full drive")
+        for line in set_elbow_cutout(self.follower_bus, int(self.cfg.elbow_torque_limit)):
+            print(line)
 
         # STS3215 SRAM register (addr 41): 1 kHz internal trapezoidal motion profiler.
         for j in JOINT_NAMES:
@@ -440,7 +461,32 @@ class SO101Rig:
 
         self.follower_bus.enable_torque()
         self._follower_torque_on = True
+
+        # The goal is where the arm already is, so holding it should cost almost nothing. A joint that pulls hard
+        # here is being driven into something (30 Dec: the elbow drew 0.9 A from the first tick). Cut it at once.
+        seen = []
+        for _ in range(20):
+            time.sleep(0.05)
+            seen.append(self.read_follower_effort(watch=False)[1])
+        problems = hold_problems(np.array(seen), JOINT_NAMES, self.cfg.hold_check_ma)
+        if problems:
+            self.release_follower()
+            print("\nTorque was switched OFF again one second after it came on:")
+            for line in problems:
+                print(f"  - {line}")
+            raise SystemExit(1)
         return self.read_follower()
+
+    def release_follower(self) -> list[str]:
+        """Follower limp. Each servo is tried by itself, so one that no longer answers does not leave the rest on."""
+        failed = []
+        for j in JOINT_NAMES:
+            try:
+                self.follower_bus.disable_torque(j, num_retry=2)
+            except Exception:
+                failed.append(j)
+        self._follower_torque_on = bool(failed)
+        return failed
 
     def enable_leader_sync_safe(self) -> None:
         """Configure gentle leader sync registers once, seed Goal <- Present, and enable leader torque."""
@@ -473,12 +519,27 @@ class SO101Rig:
         pos = self.follower_bus.sync_read(
             "Present_Position", normalize=True, num_retry=self.cfg.num_retry
         )
-        return np.array([pos[j] for j in JOINT_NAMES], dtype=np.float32)
+        self._present_q = np.array([pos[j] for j in JOINT_NAMES], dtype=np.float32)
+        return self._present_q
 
-    def read_follower_effort(self) -> tuple[np.ndarray, np.ndarray]:
+    def _watch_for_stalls(self, currents_ma: np.ndarray) -> None:
+        """A joint that has pushed hard for seconds without moving is told to stay where it is, and says so."""
+        if self._present_q is None:
+            return
+        for j in self.stall_watch.update(self._present_q, currents_ma):
+            i = JOINT_NAMES.index(j)
+            try:     # holding a pose sends nothing, so the goal is moved here; send_follower keeps it there while relaxed
+                self.follower_bus.write("Goal_Position", j, float(self._present_q[i]), normalize=True)
+            except Exception:
+                pass
+            print(f"\n[STALL] {j} drew over {self.cfg.stall_ma:.0f} mA for {self.cfg.stall_s:g} s without moving: "
+                  f"its command is eased back for a second.", flush=True)
+
+    def read_follower_effort(self, watch: bool = True) -> tuple[np.ndarray, np.ndarray]:
         """Passive read of STS3215 Present_Load (% torque, signed) & Present_Current (mA).
 
         Never raises into the control loop; returns NaNs if a transient UART glitch occurs.
+        Every read also feeds the stall watch, so call it on every tick the follower has torque.
         """
         try:
             raw_load = self.follower_bus.sync_read(
@@ -493,6 +554,8 @@ class SO101Rig:
                 [(raw_curr[j] & 0x7FFF) * 6.5 for j in JOINT_NAMES],
                 dtype=np.float32,
             )
+            if watch:
+                self._watch_for_stalls(currents)
             return loads, currents
         except Exception:
             nan6 = np.full(NUM_JOINTS, np.nan, dtype=np.float32)
@@ -509,6 +572,10 @@ class SO101Rig:
         cmd_q = relative_clamp(target_q, present_q, max_step=self.cfg.max_step_deg)
         if self.wrist_guard is not None:
             cmd_q, self.wrist_held_deg = guard_wrist(cmd_q, present_q, self.wrist_guard, self.cfg.max_step_deg)
+        relaxed = self.stall_watch.relaxed()
+        if relaxed.any():                       # a stalled joint is sent where it is, so it stops pushing
+            cmd_q = np.array(cmd_q, dtype=np.float32)
+            cmd_q[:len(relaxed)][relaxed] = np.asarray(present_q, dtype=np.float32)[:len(relaxed)][relaxed]
         goal_dict = {j: float(cmd_q[i]) for i, j in enumerate(JOINT_NAMES)}
         self.follower_bus.sync_write("Goal_Position", goal_dict, normalize=True)
         return cmd_q
@@ -520,31 +587,39 @@ class SO101Rig:
         self.leader_bus.sync_write("Goal_Position", goal_dict, normalize=True)
         return cmd_q
 
-    def shutdown(self, release_torque: bool = False) -> str:
-        """Always drop leader torque; safely seed follower Goal <- Present without dropping arm."""
+    def shutdown(self, release_torque: bool = True) -> str:
+        """Both arms limp, then disconnected. Safe to call twice, and with an arm that no longer answers.
+
+        The follower is NOT left holding: a servo keeps driving at its last goal after the program has gone,
+        with nothing watching it. `release_torque=False` (old test scripts only) keeps the old behaviour.
+        """
         status = "untouched"
-        try:
-            if self.leader_bus is not None and self.leader_bus.is_connected:
-                self.leader_bus.disable_torque()
-                self._leader_torque_on = False
-                self.leader_bus.disconnect(disable_torque=False)
-        finally:
-            if self.follower_bus is not None and self.follower_bus.is_connected:
-                if release_torque:
-                    self.follower_bus.disable_torque()
-                    self.follower_bus.disconnect(disable_torque=False)
-                    status = "torque-released"
-                elif self._follower_torque_on:
-                    if self._seed_goal_raw(self.follower_bus):
-                        self.follower_bus.disconnect(disable_torque=False)
-                        status = "seeded-holding"
-                    else:
-                        self.follower_bus.disable_torque()
-                        self.follower_bus.disconnect(disable_torque=False)
-                        status = "seed-failed-torque-disabled"
-                else:
-                    self.follower_bus.disconnect(disable_torque=False)
-                    status = "disconnected-torque-unchanged"
+        leader, follower = self.leader_bus, self.follower_bus
+        if leader is not None and leader.is_connected:
+            for j in JOINT_NAMES:
+                try:
+                    leader.disable_torque(j, num_retry=2)
+                except Exception:
+                    pass
+            self._leader_torque_on = False
+            try:
+                leader.disconnect(disable_torque=False)
+            except Exception:
+                pass
+        if follower is not None and follower.is_connected:
+            if release_torque:
+                failed = self.release_follower()
+                status = "torque-off" if not failed else f"torque-off EXCEPT {', '.join(failed)} (no answer): UNPLUG THE ARM"
+                if failed:
+                    print(f"\n[WARN] Could not switch off: {', '.join(failed)}. Unplug the follower's power.")
+            elif self._follower_torque_on and self._seed_goal_raw(follower):
+                status = "seeded-holding"
+            else:
+                status = "torque-unchanged"
+            try:
+                follower.disconnect(disable_torque=False)
+            except Exception:
+                pass
         return status
 
 

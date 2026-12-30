@@ -1,0 +1,129 @@
+"""Checks that keep a servo from being driven into something it cannot move.
+
+Why this exists: on 30 Dec 2026 the elbow's horn had been re-mounted, so the servo read 42 degrees
+outside its calibrated range. Torque was enabled anyway, the servo drove against the arm at its
+torque ceiling with no command from anyone, quitting left it holding, and it burnt out in about
+four minutes. Each check here would have stopped that on its own.
+
+  startup_problems   before torque: every joint in its range, in position mode, the servo's saved
+                     zero and limits equal to the calibration file, nothing drawing current.
+  hold_problems      the first second after torque: no joint may pull hard just to hold still.
+  StallWatch         while running: a joint that draws a lot for seconds without moving.
+  set_elbow_cutout   in the servo itself: it drops its own torque when overloaded, which still
+                     works when the program has hung, been killed or lost its cable.
+
+Everything takes the bus as an argument, so the tests run it against a fake one.
+"""
+
+from __future__ import annotations
+
+import time
+
+import numpy as np
+
+TICKS_PER_DEG = 4096 / 360.0
+MA_PER_UNIT = 6.5
+RANGE_SLACK_DEG = 3.0        # a joint resting on its end stop reads a little past the calibrated limit
+IDLE_MA = 60.0               # with torque off a servo draws nothing; more than this means something is driving it
+
+
+def startup_problems(bus, calibration: dict, joints: tuple[str, ...], num_retry: int = 3) -> list[str]:
+    """What is wrong with the follower before torque comes on, one line each. Empty = safe to enable."""
+    def read(register: str) -> dict:
+        return bus.sync_read(register, normalize=False, num_retry=num_retry)
+
+    position, mode, torque = read("Present_Position"), read("Operating_Mode"), read("Torque_Enable")
+    low, high, zero, current = read("Min_Position_Limit"), read("Max_Position_Limit"), read("Homing_Offset"), read("Present_Current")
+    slack = RANGE_SLACK_DEG * TICKS_PER_DEG
+    problems = []
+    for j in joints:
+        cal = calibration[j]
+        if not cal.range_min - slack <= position[j] <= cal.range_max + slack:
+            off = (position[j] - cal.range_max if position[j] > cal.range_max else cal.range_min - position[j]) / TICKS_PER_DEG
+            problems.append(f"{j} reads {position[j]} ticks, {off:.0f} deg outside its calibrated range "
+                            f"{cal.range_min}-{cal.range_max}. Was its horn or servo re-mounted? Re-zero it first.")
+        if mode[j] != 0:
+            problems.append(f"{j} is in operating mode {mode[j]}, not position mode (0). "
+                            f"Fix: python scripts/elbow_test.py restore --motor {j}")
+        saved, file = (zero[j], low[j], high[j]), (cal.homing_offset, cal.range_min, cal.range_max)
+        if saved != file:
+            problems.append(f"{j}: the servo's saved zero and limits {saved} differ from the calibration file's {file}. "
+                            f"A replaced servo needs the calibration written to it.")
+        ma = (int(current[j]) & 0x7FFF) * MA_PER_UNIT
+        if torque[j] == 0 and ma > IDLE_MA:
+            problems.append(f"{j} draws {ma:.0f} mA with its torque off.")
+    return problems
+
+
+def hold_problems(currents_ma: np.ndarray, joints: tuple[str, ...], limit_ma: float) -> list[str]:
+    """currents_ma: (ticks, joints) read while the arm only holds the pose it started in."""
+    typical = np.nanmedian(np.abs(np.asarray(currents_ma, dtype=float)), axis=0)
+    return [f"{j} draws {typical[i]:.0f} mA just holding still (limit {limit_ma:.0f}): it is pushing against something."
+            for i, j in enumerate(joints) if typical[i] > limit_ma]
+
+
+class StallWatch:
+    """Names the joints that have drawn more than limit_ma for hold_s seconds while moving less than move_deg.
+
+    A named joint is 'relaxed' for relax_s: the rig commands it to where it is, so it stops pushing.
+    """
+
+    def __init__(self, joints: tuple[str, ...], limit_ma: float = 700.0, hold_s: float = 3.0,
+                 move_deg: float = 1.0, relax_s: float = 1.0, clock=time.monotonic):
+        self.joints, self.limit_ma, self.hold_s, self.move_deg, self.relax_s = joints, limit_ma, hold_s, move_deg, relax_s
+        self._clock = clock
+        self._since = [None] * len(joints)      # when the joint went over the limit, and where it was then
+        self._relax_until = np.zeros(len(joints))
+
+    def update(self, position_deg: np.ndarray, currents_ma: np.ndarray) -> list[str]:
+        """Feed one tick. Returns the joints that have just stalled (each is reported once per stall)."""
+        now, tripped = self._clock(), []
+        for i, j in enumerate(self.joints):
+            ma = float(currents_ma[i])
+            if np.isnan(ma):
+                continue                         # a missed read says nothing either way
+            if abs(ma) <= self.limit_ma:
+                self._since[i] = None
+                continue
+            if self._since[i] is None or abs(float(position_deg[i]) - self._since[i][1]) > self.move_deg:
+                self._since[i] = (now, float(position_deg[i]))     # over the limit but moving: start the clock again
+            elif now - self._since[i][0] >= self.hold_s:
+                self._since[i] = None
+                self._relax_until[i] = now + self.relax_s
+                tripped.append(j)
+        return tripped
+
+    def relaxed(self) -> np.ndarray:
+        """True for each joint that is being held where it is."""
+        return self._relax_until > self._clock()
+
+
+# The servo's own overload cut-out for the elbow. Overload_Torque must sit BELOW the torque ceiling, or a
+# stall at the ceiling never reaches it (that is what let the 30 Dec stall run for minutes at a 60% ceiling).
+ELBOW_CUTOUT = {"Overload_Torque": 50,       # % load that counts as overloaded
+                "Protective_Torque": 20,     # % the servo falls back to once overloaded for Protection_Time
+                "Protection_Current": 230}   # x 6.5 mA = 1.5 A: above this for Over_Current_Protection_Time, torque is cut
+
+
+def set_elbow_cutout(bus, torque_ceiling: int, joint: str = "elbow_flex") -> list[str]:
+    """Set the elbow's overload cut-out (saved in the servo). Returns lines describing what it found and did.
+
+    Call with the servo's torque off: these are saved settings and the servo only accepts them unlocked.
+    """
+    if ELBOW_CUTOUT["Overload_Torque"] * 10 >= torque_ceiling:
+        raise ValueError(f"The torque ceiling ({torque_ceiling / 10:.0f}%) must be above the overload level "
+                         f"({ELBOW_CUTOUT['Overload_Torque']}%), or the cut-out can never trip.")
+    lines = []
+    found = {name: int(bus.read(name, joint, normalize=False)) for name in ELBOW_CUTOUT}
+    if found != ELBOW_CUTOUT:
+        bus.disable_torque(joint)            # also unlocks the saved settings
+        for name, value in ELBOW_CUTOUT.items():
+            bus.write(name, joint, value, normalize=False)
+        now = {name: int(bus.read(name, joint, normalize=False)) for name in ELBOW_CUTOUT}
+        if now != ELBOW_CUTOUT:
+            raise RuntimeError(f"{joint}: overload cut-out reads {now} after writing {ELBOW_CUTOUT}.")
+        lines.append(f"{joint} overload cut-out changed from {found} to {ELBOW_CUTOUT}")
+    times = {name: int(bus.read(name, joint, normalize=False)) for name in ("Protection_Time", "Over_Current_Protection_Time")}
+    lines.append(f"{joint} cut-out: overload {ELBOW_CUTOUT['Overload_Torque']}% -> {ELBOW_CUTOUT['Protective_Torque']}%, "
+                 f"over-current {ELBOW_CUTOUT['Protection_Current'] * MA_PER_UNIT / 1000:.1f} A; servo timers {times}")
+    return lines
