@@ -1,0 +1,52 @@
+"""The standby log: every tick outside an episode is saved, and survives a cut-short last line."""
+
+import sys
+import tempfile
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from live_imitation.standby_log import HEADER, StandbyLog, read
+
+
+def test_rows_come_back_as_written():
+    folder = Path(tempfile.mkdtemp(prefix="standby_log_"))
+    log = StandbyLog(folder, hz=20)
+    for i in range(45):
+        log.write(i / 20, "MANUAL", np.full(6, i), np.full(6, i + 1.5), np.full(6, i + 2), np.full(6, -12.3), np.full(6, 650))
+    log.write(45 / 20, "HOLDING", np.zeros(6), None, np.zeros(6), np.zeros(6), np.zeros(6))   # nothing commanded yet
+    on_disk_before_close = len(log.path.read_text().splitlines())
+    assert on_disk_before_close >= 41, "a row is on disk within a second of being written"
+    log.close()
+    got = read(log.path)
+    assert len(got["t_s"]) == 46 and got["mode"][0] == "MANUAL" and got["mode"][-1] == "HOLDING"
+    assert got["follower"].shape == (46, 6) and got["cmd"][3, 2] == 4.5 and got["load"][0, 0] == -12.3
+    assert got["current"][0, 5] == 650 and np.isnan(got["cmd"][-1]).all()
+
+
+def test_a_cut_short_last_line_is_dropped():
+    folder = Path(tempfile.mkdtemp(prefix="standby_log_"))
+    log = StandbyLog(folder)
+    log.write(0.0, "SYNCING", np.zeros(6), np.zeros(6), np.zeros(6), np.zeros(6), np.zeros(6))
+    log.close()
+    with log.path.open("a") as f:
+        f.write("0.050,MANUAL,1.0,2.0")
+    assert len(read(log.path)["t_s"]) == 1 and len(HEADER) == 32
+
+
+def test_the_live_loop_writes_it():
+    from test_live_loop_dry_run import run
+    _, _, session = run()
+    got = read(session / "standby_telemetry.csv")
+    assert len(got["t_s"]) > 20 and set(got["mode"]) <= {"SYNCING", "MANUAL", "HOLDING", "GLIDING_HOME"}
+    assert np.all(np.diff(got["t_s"]) > 0)
+
+
+if __name__ == "__main__":
+    for name, fn in list(globals().items()):
+        if name.startswith("test_"):
+            fn()
+            print(f"ok  {name}")

@@ -26,6 +26,7 @@ from live_imitation.model import CURVE_DIM, FrozenDINOv2Small
 from live_imitation.grasp import find_holds
 from live_imitation.guide_window import GuideWindow
 from live_imitation.push_view import PushView
+from live_imitation.standby_log import StandbyLog
 from live_imitation.placement import Layout, SpotPlan
 from live_imitation.session_io import EpisodeRecorder, episode_record, saved_home, session_summary
 from live_imitation.session_manifest import describe, finish_manifest, write_manifest
@@ -93,6 +94,7 @@ class LiveSessionConfig:
     wrist_cam_idx: int | None = None
     third_cam_idx: int | None = None    # a third camera shown in the viewer and saved per tick as `third`; never fed to the network (-1 = find it)
     wrist_guard: bool = True            # keep the gripper off the arm's own column (live_imitation/wrist_guard.py)
+    standby_log: bool = True            # save telemetry for every tick outside an episode (live_imitation/standby_log.py)
     push_view: bool = False             # a 3D window of the arm, the leader's command and the push between them (live_imitation/push_view.py)
     sessions_root: Path = Path("./results/sessions")
 
@@ -178,6 +180,9 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
         print("Placement guide off: no empty-table picture (run: python scripts/table_check.py --set-empty)")
 
     # Push view: the arm, the leader's command and the push between them in 3D (its own process, like the guide).
+    standby_log = StandbyLog(session_dir, hz=cfg.hz) if cfg.standby_log else None
+    if standby_log is not None:
+        print(f"Telemetry outside episodes: {standby_log.path}")
     push_win: PushView | None = None
     if cfg.push_view:
         push_win = PushView()
@@ -612,27 +617,41 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
 
                 # 3. Control step
                 if not in_episode:
+                    standby_cmd = None       # what the follower is sent this tick (None = nothing: it holds its last goal)
                     if sm.mode == ControlMode.SYNCING:
                         leader_wp, became_ready = sm.step_sync(leader_q, now=t_start)
                         rig.send_leader(leader_wp, leader_q)
                         if became_ready and mic.enabled:
                             mic.arm(debounce_s=0.35)
                             log_event("SYNCED! Grab leader -> say 'GO' (or SPACE)")
-                        rig.send_follower(sm.hold_follower_q, follower_q)
+                        standby_cmd = rig.send_follower(sm.hold_follower_q, follower_q)
                     elif sm.mode == ControlMode.HUMAN:
                         cmd_q = rig.send_follower(leader_q, follower_q)
                         executor.record_commanded(cmd_q)
-                        if push_win is not None:     # practising outside an episode: the view follows, nothing is recorded
-                            push_win.publish(follower_q, cmd_q, *rig.read_follower_effort())
+                        standby_cmd = cmd_q
                     elif going_home_ramp is not None:
                         elapsed = t_start - going_home_t0
                         wp = going_home_ramp.waypoint(elapsed)
                         cmd_q = rig.send_follower(wp, follower_q)
                         executor.record_commanded(cmd_q)
+                        standby_cmd = cmd_q
                         if going_home_ramp.is_ramp_done(elapsed):
                             going_home_ramp = None
                             if try_ended is None:
                                 log_event("At Home pose — reset object and press 'n' (or Enter)")
+                    # Outside an episode nothing is recorded, so every tick's telemetry goes to the standby log.
+                    manual = sm.mode == ControlMode.HUMAN
+                    if standby_log is not None or (push_win is not None and manual):
+                        loads_pct, currents_ma = rig.read_follower_effort()
+                        if standby_log is not None:
+                            what = ("SYNCING" if sm.mode == ControlMode.SYNCING else "MANUAL" if manual
+                                    else "HOLDING" if standby_cmd is None else "GLIDING_HOME")
+                        if standby_cmd is None:
+                            standby_cmd = executor.last_cmd
+                        if standby_log is not None:
+                            standby_log.write(t_start - session_t0, what, follower_q, standby_cmd, leader_q, loads_pct, currents_ma)
+                        if push_win is not None and manual:
+                            push_win.publish(follower_q, standby_cmd, loads_pct, currents_ma)
                 else:
                     if sm.mode == ControlMode.SYNCING:
                         leader_wp, became_ready = sm.step_sync(leader_q, now=t_start)
@@ -823,6 +842,8 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
             guide_win.close()
         if push_win is not None:
             push_win.close()
+        if standby_log is not None:
+            standby_log.close()
         if viewer is not None:
             viewer.close()
         if third_cam is not None:
