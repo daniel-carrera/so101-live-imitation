@@ -1,53 +1,153 @@
-# Live Imitation on the SO-101
+# Live imitation on the SO-101
 
-Can an SO-101 learn faster from live leader-arm corrections than from corrections collected in batches?
+A low-cost SO-101 arm that learns a task while a person is teaching it. The person demonstrates with a leader arm, the network starts driving within minutes, and the person takes over whenever it goes wrong. Only the person's corrections from successful attempts are learned from, and training never stops while the arm runs.
 
-## What Stanford found
+This is a from-scratch build of the idea in Stanford's [Live Imitation paper](https://aneeshers.github.io/live-imitation/assets/live_imitation.pdf) ([their code](https://github.com/Aneeshers/live-imitation)), on one leader and follower pair and a laptop. It is a working log of an experiment, not a finished library: results are small-sample and several of them are negative.
 
-The released system starts with 10 successful demonstrations. A diffusion policy then trains continuously on human-controlled movements from successful, completed attempts. Each new motion request uses the latest weights, even midway through an attempt.
+## The system
 
-- At matched action counts, live training reached 16/16 successful pours in 22 minutes. Alternating collection and retraining reached 12/16 in 44 minutes.
-- On needle threading, freezing the imitation policy and learning small corrections with residual reinforcement learning reached 63% success after an hour. Continuing imitation reached 13%. Each result used 16 evaluation trials.
+```mermaid
+flowchart LR
+    subgraph rig["Rig"]
+        leader["Leader arm<br/>(the person's hands)"]
+        follower["Follower arm<br/>6 STS3215 servos"]
+        cams["Front + wrist cameras<br/>640x480, 30 Hz"]
+    end
 
-[Paper, Figures 4 and 8](https://aneeshers.github.io/live-imitation/assets/live_imitation.pdf) · [Code and training workflow](https://github.com/Aneeshers/live-imitation)
+    subgraph mac["Laptop (Apple M4 Max), one process"]
+        loop["Control loop, 20 Hz<br/>takeover clutch, step clamp"]
+        planner["Planner, 5 Hz<br/>vision encoder -> diffusion head<br/>-> 5-step plan"]
+        buffer["Replay buffer<br/>person's steps, successful episodes"]
+        trainer["Trainer<br/>shares the GPU with the planner"]
+        safety["Servo checks<br/>before torque, while running, on exit"]
+    end
 
-## Proposed setup
+    cloud["Cloud GPU learner (optional)<br/>the paper's ResNet-34 recipe"]
 
-Start with one leader–follower pair and the cube study's placement and scoring tools. Register the light box again after remounting. The M4 Max would control the arm and run inference. Cloud GPUs would train on uploaded episodes and send updated weights back periodically. Measure how long corrections take to reach the Mac.
-
-## First test — local inference
-
-Replay recorded front and wrist images plus six follower joint values, with motors disconnected. Benchmark the adapted diffusion policy on the M4 Max (128 GB). Stanford used two A40s and a different arm configuration.
-
-At 20 Hz, the robot executes four of five predicted targets per request. Requests are 200 ms apart, but the next request starts only **50 ms** before the current moves run out.
-
-### M4 Max results — December 11, 2026
-
-Local inference looks feasible for a live-camera trial. The optimized replay met 499 of 500 deadlines. Its 99th percentile left just 2.2 ms of margin. Measure camera frame age and timing during weight updates with motors disconnected before testing physical control.
-
-| Run | Requests | Median | p99 | Worst | ≥50 ms |
-|---|---:|---:|---:|---:|---:|
-| [Baseline](results/summary.json), 5 Hz | 500 | 32.2 ms | 52.5 ms | 63.8 ms | 9 |
-| [Optimized](results/optimized/summary.json), 5 Hz | 500 | 28.4 ms | 47.8 ms | 51.5 ms | 1 |
-| Optimized, back-to-back | 2,000 | 14.8 ms | 24.4 ms | 29.4 ms | 0 |
-
-Paced timing starts at each scheduled request and includes any delay before the process wakes. Both runs replayed the same 2,500 frame pairs from 25 episodes, with the last 500 pairs paced over about 100 seconds. The second run used integral images for 4 × 4 averaging and split the sleep before each request into two waits. Both versions gave identical pixels on 400 checked images. The two changes were tested together, once each for baseline and optimized settings.
-
-During optimized paced replay, the model and synchronized transfer took a median 19.8 ms. PyTorch reported 135 MiB of active Metal allocations and 207 MiB allocated by the driver, excluding host replay buffers. Median GPU utilization was 47% system-wide. Random weights let us test latency only. Task success remains unmeasured.
-
-### Reproduce the timing test
-
-From this directory on the Mac, run the following command with the existing LeRobot environment.
-
-```sh
-PYTORCH_ENABLE_MPS_FALLBACK=0 ~/miniconda3/envs/lerobot/bin/python -B benchmark.py --out rerun
-PYTORCH_ENABLE_MPS_FALLBACK=0 ~/miniconda3/envs/lerobot/bin/python -B benchmark.py --baseline --out rerun-baseline
+    cams --> planner
+    follower -- "joint angles, load, current" --> loop
+    leader -- "joint angles" --> loop
+    planner -- "plan" --> loop
+    loop -- "position commands" --> follower
+    loop -- "episode" --> buffer
+    buffer --> trainer
+    trainer -- "new weights, continuously" --> planner
+    safety -.-> loop
+    buffer -. "episodes over an SSH tunnel" .-> cloud
+    cloud -. "weights" .-> planner
 ```
 
-The default input is the local LeRobot cache for `tolrad-spread-v1`. Use `--data PATH` for a different location. The benchmark decodes the front and wrist recordings before timing and pairs every sixth frame with its joint state. It uses the first ten episodes for normalization, with a fixed random seed for the untrained weights. It checks the same input and noise on CPU and Metal before 50 warm-up calls.
+**One tick (50 ms).** The loop reads both arms and sends the follower one position command. Every fourth tick the planner turns the two camera pictures and the joint angles into a plan for the next five ticks. The plan request is hidden inside the spare time of a tick, so the arm never waits for the network.
 
-The timed path includes two centered crops from 640 × 480 to 128 × 128, normalization, the ResNet-34 encoder, ten DDIM steps for eight candidate sequences, a synchronized CPU readback, smoothing and selection. The filter uses observed action ranges as timing proxies. It has no motor interface. The test excludes camera capture, video decoding, cloud weight updates and robot communication.
+**Who is driving.** The network drives until the person presses the spacebar. The leader arm then glides to match the follower, and a spoken word hands over control one to one. A second word hands it back. Because the leader is moved to the follower first, a takeover does not jolt the arm.
 
-The [PyTorch port](benchmarks/policy.py) follows Stanford’s [networks](https://github.com/Aneeshers/live-imitation/blob/80b95d418603a77c30ae52533fc42230d83374bb/learner/networks.py) and [sampler](https://github.com/Aneeshers/live-imitation/blob/80b95d418603a77c30ae52533fc42230d83374bb/learner/policy.py). The CPU check compares two executions of the port. Original JAX checkpoint compatibility remains untested.
+**What is learned.** Each episode ends with a success or failure key. By default only the ticks the person drove, in episodes marked successful, go into the replay buffer. The trainer samples from it continuously and the planner always uses the latest weights.
 
-[Stanford timing and hardware details](https://github.com/Aneeshers/live-imitation/blob/master/docs/TUTORIAL.md)
+**Two vision set-ups.**
+
+| | Local | Paper recipe |
+|---|---|---|
+| Vision | DINOv2 ViT-S/14, frozen, with a small trained head | ResNet-34 trained from scratch |
+| Training | On the laptop, about 67 steps a second, batch 256 | On a rented GPU, batch 960 |
+| Inference | On the laptop | On the laptop |
+
+## Results
+
+Every number below is from this one rig, with 16 or 45 tries per evaluation. The ranges are wide, so read differences of a few tries as noise.
+
+### Timing
+
+| Measure | Value |
+|---|---|
+| Planning time, median | 9.6 ms, against a 50 ms deadline |
+| Ticks over 50 ms in a 17-minute session | 0 |
+| Training speed while the arm runs | 67.5 steps a second |
+| Age of the weights the planner uses (cloud learner) | 1.6 s, median |
+
+### Picking up a cube and putting it in a tray
+
+In the first full session (28 episodes, 17 minutes), 23 episodes succeeded and 4 of them needed no help from the person.
+
+Evaluated with the network frozen and nobody helping:
+
+| Set-up | Trained on | Score |
+|---|---|---|
+| Local, 20 live episodes, 9-spot table | 6 practice spots | 12 of 45 |
+| Local, person reviews each episode afterwards | 6 practice spots | 15 of 45 |
+| Local, vision head trained ten times more slowly | 6 practice spots | 8 of 45 |
+| Paper recipe, 10 fixed demonstration positions | 10 positions, each visited 3 to 4 times | 7 of 16, then 9 of 16 with slower commands |
+| Paper recipe, new position every live episode | 53 episodes | 9 of 16 |
+| Local, new position every live episode | 43 episodes | 12 of 16 |
+
+What the failures showed:
+
+- Most failed tries never closed on the cube or never let go of it. The arm hovered at poses nobody had demonstrated.
+- Giving every live episode a new cube position moved the failures from "never grasped" to "holds the cube over the tray", and it helped the local set-up more than the paper recipe.
+- The frozen vision model sees where the cube is (readable to 2 to 7 mm). The small head after it loses most of that as training goes on. Slowing the head kept the position and did not raise the score.
+
+### Smooth motion
+
+The first network produced plans that zigzagged, and the arm shook. Filtering after the network hid it. Making the network output a curve per joint (a start, a speed and a bend) removed it at the source: direction changes inside a plan fell from 5.15 to 0.01 per plan in an offline comparison. Feeding the last command back in as an input made handoffs smoother and made the arm a third slower, so it was taken out again.
+
+### Plugging in an Ethernet cable
+
+| Gripper | Score | Where it failed |
+|---|---|---|
+| Stock | 3 of 16 | 9 tries failed to grasp the plug |
+| [Paraflex](https://github.com/FrederikHasecke/paraflex-gripper) | 0 of 16 | Every try gripped the plug; 9 reached the port and pushed without a click |
+
+Nothing visible changes when the latch clicks, and the network sees only pictures and joint angles. The task is now split in two stages: stage one ends with the plug resting in the port. Stage two is not built yet.
+
+### A burnt-out servo, and what the servo's firmware really does
+
+During insertion practice the elbow servo was damaged, and after its horn was re-mounted without re-zeroing it burnt out in about four minutes. It had read 42° outside its saved limits and pushed against the arm at its torque ceiling with no command from anyone.
+
+Bench tests on a spare STS3215 (firmware 3.10) then established:
+
+1. A goal outside the servo's saved limits is silently replaced by the nearest limit. The goal register still shows what was written.
+2. A servo sitting outside its limits drives to the limit by itself the moment torque comes on.
+3. With the torque ceiling below the overload level, the overload cut-out can never trip. At a 20% ceiling under a 25% level the servo pushed for the whole test with no fault.
+4. With the ceiling above the overload level, it trips after 2.0 seconds, then keeps pushing at its fallback level with torque still on until something switches it off.
+
+The live script now refuses to power an arm that fails any of these checks, switches the whole arm off on any servo fault, and leaves both arms limp on every exit. [`scripts/servo_bench.py`](scripts/servo_bench.py) repeats the tests. These checks pass their tests against a simulated servo; they have not yet been run on the arm.
+
+The reasoning behind each change, with the options that were rejected, is in [`DECISIONS.md`](DECISIONS.md).
+
+## What is in the repository
+
+| Path | What it holds |
+|---|---|
+| [`live_imitation/runtime.py`](live_imitation/runtime.py) | The live session: control loop, episodes, keys |
+| [`live_imitation/robot.py`](live_imitation/robot.py) | Servo bus, takeover clutch, plan execution |
+| [`live_imitation/model.py`](live_imitation/model.py), [`resnet_policy.py`](live_imitation/resnet_policy.py) | The two networks |
+| [`live_imitation/trainer.py`](live_imitation/trainer.py), [`buffer.py`](live_imitation/buffer.py) | Training beside the control loop |
+| [`live_imitation/cloud/`](live_imitation/cloud) | The learner on a rented GPU and its link |
+| [`live_imitation/servo_checks.py`](live_imitation/servo_checks.py) | The checks that keep a servo from being driven into something it cannot move |
+| [`live_imitation/table_objects.py`](live_imitation/table_objects.py), [`placement.py`](live_imitation/placement.py) | Measuring where the object is, and guiding where to put it |
+| [`scripts/`](scripts) | Entry points: `run_live.py`, `report.py`, bench and check tools |
+| [`tests/`](tests) | The live loop run against a fake arm, and unit tests |
+| [`archive/side_quests/`](archive/side_quests) | Offline experiments, kept as they were run |
+| [`PROTOCOL.md`](PROTOCOL.md) | The rules a baseline run follows |
+
+Recorded sessions and model weights are not in the repository.
+
+## Running it
+
+The code expects an SO-101 leader and follower calibrated with [LeRobot](https://github.com/huggingface/lerobot), two USB cameras, and a Python environment with LeRobot and PyTorch. The serial ports and camera choices are specific to this rig and will need changing in `live_imitation/robot.py` and `live_imitation/cameras.py`.
+
+```bash
+python scripts/run_tests.py --fast        # no hardware needed
+python scripts/audit_servos.py            # read-only check of both arms
+python scripts/run_live.py --purpose practice
+python scripts/run_live.py --eval results/sessions/<session> --tries 5
+```
+
+Read the "Servo and Horn Work" section of [`AGENTS.md`](AGENTS.md) before powering an arm whose servo or horn has been off it.
+
+## Credits and licence
+
+- The method is from Live Imitation by the Stanford authors linked above. This repository is an independent reimplementation and is not affiliated with them.
+- The arm is the [SO-ARM100 / SO-101](https://github.com/TheRobotStudio/SO-ARM100) by TheRobotStudio, driven through LeRobot's servo bus.
+- The arm and gripper model under [`assets/so101_paraflex/`](assets/so101_paraflex) is from the [Paraflex gripper](https://github.com/FrederikHasecke/paraflex-gripper) project (Apache-2.0) and carries its own licence and notice files.
+
+Everything else is under the [MIT licence](LICENSE).
