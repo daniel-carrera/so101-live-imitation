@@ -67,11 +67,22 @@ def rest_pose_problems(position_deg, joints: tuple[str, ...], reference: dict | 
     problems = []
     for j, want in reference.items():
         got = float(position_deg[joints.index(j)])
+        unit = want.get("unit", "deg")      # the gripper is read as 0-100 % open, the other joints in degrees
         if abs(got - want["deg"]) > want["tol"]:
-            problems.append(f"{j} reads {got:.1f} deg; at rest it reads {want['deg']:.1f} (within {want['tol']:.0f}). "
+            problems.append(f"{j} reads {got:.1f} {unit}; at rest it reads {want['deg']:.1f} (within {want['tol']:.0f}). "
                             f"If the arm is folded at rest, its zero has moved: re-zero it. "
                             f"If the arm is just not at rest, fold it, or pass --not-at-rest.")
     return problems
+
+
+def tooth_tolerance(joint: str, calibration: dict) -> tuple[float, str]:
+    """A tolerance that separates 'at rest' from 'one spline tooth off': 40% of a tooth, in the joint's own units."""
+    tooth_deg = 360.0 / 25                                   # the STS3215 horn has 25 teeth
+    if joint != "gripper":
+        return round(0.4 * tooth_deg, 1), "deg"
+    cal = calibration[joint]
+    ticks = cal.range_max - cal.range_min                    # the gripper's 0-100 spans its calibrated range
+    return round(0.4 * tooth_deg * TICKS_PER_DEG / ticks * 100, 1), "% open"
 
 
 def hold_problems(currents_ma: np.ndarray, joints: tuple[str, ...], limit_ma: float) -> list[str]:

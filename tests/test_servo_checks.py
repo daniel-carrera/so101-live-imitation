@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from live_imitation.robot import JOINT_NAMES, SO101Rig, StallShutdown
 from live_imitation.servo_checks import (
-    ELBOW_CUTOUT, StallWatch, hold_problems, rest_pose_problems, set_elbow_cutout, startup_problems,
+    ELBOW_CUTOUT, StallWatch, hold_problems, rest_pose_problems, set_elbow_cutout, startup_problems, tooth_tolerance,
 )
 
 CAL = {j: SimpleNamespace(homing_offset=100 + i, range_min=889, range_max=3107) for i, j in enumerate(JOINT_NAMES)}
@@ -111,6 +111,22 @@ def test_a_horn_one_tooth_off_is_caught_on_each_joint_that_has_a_reference():
             q[i] += tooth
             problems = rest_pose_problems(q, JOINT_NAMES)
             assert len(problems) == 1 and joint in problems[0], (joint, tooth, problems)
+
+
+def test_wrist_and_gripper_references_use_their_own_units():
+    reference = {"wrist_flex": {"deg": 98.0, "tol": 5.8}, "gripper": {"deg": 99.0, "tol": 4.8, "unit": "% open"}}
+    q = REST.copy()
+    q[3], q[5] = 97.0, 100.0                                  # wrist on its stop, jaws fully open
+    assert rest_pose_problems(q, JOINT_NAMES, reference) == []
+    q[5] = 3.0                                                # jaws left closed on something
+    problems = rest_pose_problems(q, JOINT_NAMES, reference)
+    assert len(problems) == 1 and "gripper reads 3.0 % open" in problems[0]
+    q[5], q[3] = 100.0, 97.0 - 14.4                           # wrist horn one tooth off
+    assert len(rest_pose_problems(q, JOINT_NAMES, reference)) == 1
+    gripper = {"gripper": SimpleNamespace(range_min=2047, range_max=3412)}
+    tol, unit = tooth_tolerance("gripper", gripper)
+    assert unit == "% open" and 4.5 < tol < 5.2, "a tooth is 12% of the gripper's travel; the tolerance is under half of it"
+    assert tooth_tolerance("wrist_flex", gripper) == (5.8, "deg")
 
 
 def test_a_joint_that_keeps_stalling_switches_the_arm_off():
