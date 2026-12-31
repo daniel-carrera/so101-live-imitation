@@ -12,3 +12,10 @@ This repo uses a hands-in-the-loop engineering workflow so Daniel retains full a
 
 ## Terminal Output
 - **A status line redrawn in place must fit the terminal.** A line written with `\r` that is wider than the terminal wraps, cannot be redrawn, and scrolls forever. Keep such lines under 80 characters and clip them to `shutil.get_terminal_size().columns - 1` before writing. This has happened several times: check every new live readout.
+
+
+## Servo and Horn Work
+- **A horn or servo that has been off the arm has lost its zero.** Removing or re-mounting a horn, swapping a servo, or spinning one freely shifts what the joint reads (one spline tooth is 14.4 degrees). Re-zero that joint and confirm it reads its rest value before any command that powers the follower. On 30 Dec 2026 this step was skipped and the elbow servo burnt out in four minutes.
+- **The agent raises it, unprompted.** If a servo or horn was touched at any point, including in an earlier session, say so before giving a run command, and do not assume the re-zero was done.
+- **Do not rely on a servo protecting itself until it has been shown on the bench.** Register meanings and stock values taken from memory or from documents are hypotheses. `scripts/servo_bench.py` is the test; a limit or cut-out is only trusted once its log shows it trip.
+- **Never leave a servo powered with nothing watching it.** Every script that enables torque switches it off on every exit.

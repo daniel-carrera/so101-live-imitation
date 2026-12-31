@@ -41,6 +41,7 @@ class EpisodeData:
     learn: np.ndarray | None = None        # uint8 (T,) the person's marks from the review window, if the episode was reviewed
     review_s: float | None = None          # seconds the person spent reviewing it
     targets: np.ndarray | None = None      # float32 (T, 6) what each tick aimed for; `actions` is what was sent (they differ under a goal time)
+    third: np.ndarray | None = None        # uint8 (T, 140, 140, 3) a third camera's view, archive only: the network never sees it
 
 
 HUMAN_SUCCESS, APPROVED = "human_success", "approved"
@@ -319,6 +320,8 @@ class EpisodeArchiver:
                     payload["keep"] = item.keep
                 if item.targets is not None:
                     payload["targets"] = item.targets
+                if item.third is not None:
+                    payload["third"] = item.third
                 if item.learn is not None:
                     payload["learn"] = item.learn
                     payload["review_s"] = np.float32(item.review_s or 0.0)

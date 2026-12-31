@@ -6,7 +6,7 @@ __pycache__/
 .DS_Store
 
 # Recorded sessions: episodes, checkpoints and summaries (about 3.3 GB, kept on disk only)
-results/sessions/
+results/sessions
 
 # Model weights saved anywhere else
 *.pt
@@ -22,9 +22,17 @@ results/sessions/
 cad/
 
 # Table pictures for the object finder (rig state, kept on disk only)
-results/table/
+results/table
 # Large or rig-specific files of the archived side quests (kept on disk only)
 archive/side_quests/*/data/
 
 # Hands-free replay logs
 results/replays/
+
+# The cloud learner: where it is and the shared token (see config/cloud.env.example)
+config/cloud.env
+cloud_runs/
+cloud_offline_test.json
+
+# Meshes of the arm model (about 14 MB, kept on disk only; see assets/so101_paraflex/SOURCE.md)
+assets/so101_paraflex/assets/

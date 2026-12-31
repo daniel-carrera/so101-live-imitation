@@ -19,8 +19,8 @@ import struct
 
 import numpy as np
 
-IMG_SHAPE = (2, 140, 140, 3)
-IMG_NBYTES = int(np.prod(IMG_SHAPE))  # 117,600 bytes
+IMG_SHAPE = (3, 140, 140, 3)          # front, wrist, and an optional third view that is only shown
+IMG_NBYTES = int(np.prod(IMG_SHAPE))  # 176,400 bytes
 LINE_NBYTES = 250
 META_NBYTES = 5 + LINE_NBYTES * 2     # 4-byte seq + 1-byte mode + line1 + line2
 TOTAL_NBYTES = IMG_NBYTES + META_NBYTES
@@ -41,7 +41,7 @@ _MODE_STYLE = {
 }
 
 
-def _viewer_main(shm_name: str, stop_evt, key_q, tile_px: int, title: str) -> None:
+def _viewer_main(shm_name: str, stop_evt, key_q, tile_px: int, title: str, tiles: int = 2) -> None:
     import cv2
 
     shm = shared_memory.SharedMemory(name=shm_name)
@@ -52,7 +52,7 @@ def _viewer_main(shm_name: str, stop_evt, key_q, tile_px: int, title: str) -> No
 
     try:
         cv2.namedWindow(title, cv2.WINDOW_NORMAL)
-        cv2.resizeWindow(title, tile_px * 2 + 24, tile_px + 84)
+        cv2.resizeWindow(title, tile_px * tiles + 4 * (tiles - 1) + 16, tile_px + 84)
 
         while not stop_evt.is_set():
             seq = struct.unpack_from("<I", buf, IMG_NBYTES)[0]
@@ -65,17 +65,15 @@ def _viewer_main(shm_name: str, stop_evt, key_q, tile_px: int, title: str) -> No
                 line1 = bytes(buf[o1:o2]).split(b"\x00", 1)[0].decode("utf-8", errors="ignore")
                 line2 = bytes(buf[o2 : o2 + LINE_NBYTES]).split(b"\x00", 1)[0].decode("utf-8", errors="ignore")
 
-                front_bgr = cv2.cvtColor(pair_rgb[0], cv2.COLOR_RGB2BGR)
-                wrist_bgr = cv2.cvtColor(pair_rgb[1], cv2.COLOR_RGB2BGR)
-                front_up = cv2.resize(front_bgr, (tile_px, tile_px), interpolation=cv2.INTER_LINEAR)
-                wrist_up = cv2.resize(wrist_bgr, (tile_px, tile_px), interpolation=cv2.INTER_LINEAR)
-
-                for img, lbl in ((front_up, "FRONT 140x140"), (wrist_up, "WRIST 140x140")):
-                    cv2.rectangle(img, (0, 0), (150, 22), (20, 20, 24), -1)
-                    cv2.putText(img, lbl, (6, 16), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (235, 235, 240), 1, cv2.LINE_AA)
-
                 sep = np.full((tile_px, 4, 3), 30, dtype=np.uint8)
-                body = np.hstack((front_up, sep, wrist_up))
+                parts = []
+                for k, lbl in enumerate(("FRONT 140x140", "WRIST 140x140", "THIRD (not in network)")[:tiles]):
+                    bgr = cv2.cvtColor(pair_rgb[k], cv2.COLOR_RGB2BGR)
+                    img = cv2.resize(bgr, (tile_px, tile_px), interpolation=cv2.INTER_LINEAR)
+                    cv2.rectangle(img, (0, 0), (170, 22), (20, 20, 24), -1)
+                    cv2.putText(img, lbl, (6, 16), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (235, 235, 240), 1, cv2.LINE_AA)
+                    parts += [img, sep]
+                body = np.hstack(parts[:-1])
 
                 color, fallback_lbl = _MODE_STYLE.get(mode, ((120, 120, 120), "LIVE"))
                 header_h = 56
@@ -128,8 +126,9 @@ def _viewer_main(shm_name: str, stop_evt, key_q, tile_px: int, title: str) -> No
 class NetViewDisplay:
     """Parent-side handle to the isolated 140x140 side-by-side network viewer."""
 
-    def __init__(self, tile_px: int = 420, title: str = "SO-101 Live Imitation — Network View (140x140)"):
+    def __init__(self, tile_px: int = 420, title: str = "SO-101 Live Imitation — Network View (140x140)", tiles: int = 2):
         self.tile_px = int(tile_px)
+        self.tiles = int(tiles)       # 2 = what the network sees; 3 adds a view that is only shown
         self.title = title
         self._ctx = mp.get_context("spawn")
         self._shm: shared_memory.SharedMemory | None = None
@@ -148,7 +147,7 @@ class NetViewDisplay:
             self._key_q = self._ctx.Queue()
             self._proc = self._ctx.Process(
                 target=_viewer_main,
-                args=(self._shm.name, self._stop_evt, self._key_q, self.tile_px, self.title),
+                args=(self._shm.name, self._stop_evt, self._key_q, self.tile_px, self.title, self.tiles),
                 name="net-view-display",
                 daemon=True,
             )
@@ -157,11 +156,14 @@ class NetViewDisplay:
             self.close()
             raise
 
-    def publish(self, pair_rgb: np.ndarray, mode: int, banner: str, telemetry: str = "") -> None:
+    def publish(self, pair_rgb: np.ndarray, mode: int, banner: str, telemetry: str = "",
+                third: np.ndarray | None = None) -> None:
         """Non-blocking ~0.003 ms copy of 140x140 RGB pair + 2-line HUD into shared memory."""
         if self._shm is None or self._img_view is None:
             return
-        np.copyto(self._img_view, pair_rgb)
+        self._img_view[:2] = pair_rgb
+        if third is not None:
+            self._img_view[2] = third
         buf = self._shm.buf
         buf[IMG_NBYTES + 4] = int(mode) & 0xFF
 

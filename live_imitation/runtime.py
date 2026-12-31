@@ -7,7 +7,10 @@ with it: see live_imitation/trainer.py.
 
 from __future__ import annotations
 
+import atexit
 import json
+import signal
+import sys
 import threading
 import time
 from dataclasses import asdict, dataclass
@@ -18,17 +21,20 @@ import numpy as np
 import torch
 
 from live_imitation.buffer import CachedPatchBuffer, EpisodeArchiver, EpisodeData, training_ticks
-from live_imitation.cameras import DualCameraRig, discover_macos_cameras
+from live_imitation.cameras import WRIST_NAME, CameraStream, DualCameraRig, discover_macos_cameras
 from live_imitation.evaluation import (
     NOT_JUDGED, EvalLog, EvalPlan, JudgeWorker, Try, Verdict, evaluated_name, read_tries, summarize, task_rule,
 )
 from live_imitation.model import CURVE_DIM, FrozenDINOv2Small
 from live_imitation.grasp import find_holds
 from live_imitation.guide_window import GuideWindow
+from live_imitation.push_view import PushView
+from live_imitation.standby_log import StandbyLog
 from live_imitation.placement import Layout, SpotPlan
 from live_imitation.session_io import EpisodeRecorder, episode_record, saved_home, session_summary
 from live_imitation.session_manifest import describe, finish_manifest, write_manifest
 from live_imitation.table_objects import EMPTY_TABLE_PICTURE, EpisodeTableLog, picture_lab
+from live_imitation.cloud.client import CloudTrainer, cloud_address
 from live_imitation.trainer import CooperativeMPSTrainer
 from live_imitation.trimmer import ReviewWindow
 from live_imitation.robot import (
@@ -61,6 +67,8 @@ class LiveSessionConfig:
     batch_size: int = 256
     lr: float = 3e-4
     head_lr_scale: float = 1.0          # the head's learning rate as a share of lr (0.1 = ten times slower than the planner)
+    vision: str = "dinov2"              # "resnet34": the paper's network, trained from scratch by the cloud learner
+    cloud: str | None = None            # "host:port" of the cloud learner (default: the LI_CLOUD environment variable)
     lock_after_episodes: int = 2
     buffer_capacity: int = 16000
     max_step_deg: float = 15.0
@@ -84,10 +92,15 @@ class LiveSessionConfig:
     home_from: Path | None = None  # a saved session whose Home pose this one uses ('g' glides there); an evaluation uses the tested session's
     purpose: str = "unspecified"  # what this session is for, e.g. demos, baseline, eval (kept in the manifest)
     note: str = ""
-    release_on_exit: bool = False
     front_cam_idx: int | None = None
     wrist_cam_idx: int | None = None
-    sessions_root: Path = Path("./results/sessions")
+    third_cam_idx: int | None = None    # a third camera shown in the viewer and saved per tick as `third`; never fed to the network (-1 = find it)
+    wrist_guard: bool = True            # keep the gripper off the arm's own column (live_imitation/wrist_guard.py)
+    rest_check: bool = True             # refuse to start unless the arm reads like an arm folded at rest (RigConfig)
+    elbow_torque_limit: int = 600       # the elbow servo's ceiling on its own drive, out of 1000 (RigConfig)
+    standby_log: bool = True            # save telemetry for every tick outside an episode (live_imitation/standby_log.py)
+    push_view: bool = False             # a 3D window of the arm, the leader's command and the push between them (live_imitation/push_view.py)
+    sessions_root: Path = Path(__file__).resolve().parents[1] / "results" / "sessions"
 
 
 def _rms_bar(rms: float, thresh: float, width: int = 10) -> str:
@@ -138,13 +151,24 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
     print(f"Opening cameras: front=[{f_idx}] {names[f_idx]}, wrist=[{w_idx}] {names[w_idx]}...")
     cams = DualCameraRig(f_idx, w_idx, size=140)
     cams.start()
+    third_cam: CameraStream | None = None
+    if cfg.third_cam_idx is not None:
+        t_idx = cfg.third_cam_idx
+        if t_idx < 0:   # find it: the other camera with the wrist camera's name
+            others = [i for i, n in enumerate(names) if n == WRIST_NAME and i != w_idx]
+            if not others:
+                raise SystemExit(f"--third-cam: no second {WRIST_NAME} camera found (found: {names})")
+            t_idx = others[0]
+        print(f"Third camera, shown and recorded, not fed to the network: [{t_idx}] {names[t_idx]}")
+        third_cam = CameraStream("third", t_idx, size=140)
+        third_cam.start()
     if cfg.cam_warmup_s > 0:
         print(f"Warming up camera autofocus ({cfg.cam_warmup_s:.1f}s)...")
         time.sleep(cfg.cam_warmup_s)
 
     viewer: NetViewDisplay | None = None
     if cfg.show_view:
-        viewer = NetViewDisplay(tile_px=420)
+        viewer = NetViewDisplay(tile_px=420, tiles=3) if third_cam is not None else NetViewDisplay(tile_px=420)
         viewer.start()
         init_pair, _ = cams.get_pair()
         viewer.publish(init_pair, MODE_STANDBY, "Loading model & calibrating mic...")
@@ -159,6 +183,15 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
     elif cfg.layout_path is not None:
         print("Placement guide off: no empty-table picture (run: python scripts/table_check.py --set-empty)")
 
+    # Push view: the arm, the leader's command and the push between them in 3D (its own process, like the guide).
+    standby_log = StandbyLog(session_dir, hz=cfg.hz) if cfg.standby_log else None
+    if standby_log is not None:
+        print(f"Telemetry outside episodes: {standby_log.path}")
+    push_win: PushView | None = None
+    if cfg.push_view:
+        push_win = PushView()
+        push_win.start()
+
     # Evaluation: a saved network, frozen, tried a fixed number of times at every spot with no help.
     eval_plan: EvalPlan | None = None
     eval_log: EvalLog | None = None
@@ -171,23 +204,33 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
         spot_plan = None  # the guide follows the evaluation's order, not the practice rotation
     shown_plan = eval_plan if eval_plan is not None else spot_plan  # the spot the guide shows and the episode records
 
-    # 2. Load FrozenDINOv2Small + pre-allocated fp16 replay slab + cooperative trainer.
-    print("Loading FrozenDINOv2Small (pretrained) + pre-allocating fp16 patch buffer...")
-    encoder = FrozenDINOv2Small(img_size=140, pretrained=True, use_hub=False).to(device).eval()
-    buffer = CachedPatchBuffer(capacity=cfg.buffer_capacity, grid_size=10, device=device)
-    buffer.learn_rule = cfg.learn_rule
+    # 2. The learner. Either the local one (frozen DINOv2 + head, trained on this chip) or the cloud one
+    #    (the paper's ResNet-34, trained on a rented GPU; this machine only plans). Both offer the same calls.
     training_ticks(np.zeros(1, np.uint8), None, 1, cfg.learn_rule)   # an unknown rule stops the session here, not after an episode
     if cfg.review and (cfg.learn_rule != "approved" or cfg.eval_from is not None):
         raise ValueError("Reviewing episodes needs the 'approved' learning rule, and is not for evaluation")
-    trainer = CooperativeMPSTrainer(
-        encoder=encoder,
-        buffer=buffer,
-        device=device,
-        batch_size=cfg.batch_size,
-        lr=cfg.lr,
-        head_lr_scale=cfg.head_lr_scale,
-        lock_after_episodes=cfg.lock_after_episodes,
-    )
+    if cfg.vision in ("resnet34", "paper34"):
+        address = cloud_address(cfg.cloud)
+        if address is None and cfg.eval_from is None:
+            raise ValueError(f"--vision {cfg.vision} trains in the cloud: set LI_CLOUD (see docs/cloud_checklist.md)")
+        print(f"ResNet-34 from scratch; learner at {address[0]}:{address[1]}" if address else "ResNet-34 (evaluation, no learner needed)")
+        trainer = CloudTrainer(device=device, address=address if cfg.eval_from is None else None,
+                               learn_rule=cfg.learn_rule, session=session_dir.name, arch=cfg.vision)
+        buffer = trainer.buffer_view
+    else:
+        print("Loading FrozenDINOv2Small (pretrained) + pre-allocating fp16 patch buffer...")
+        encoder = FrozenDINOv2Small(img_size=140, pretrained=True, use_hub=False).to(device).eval()
+        buffer = CachedPatchBuffer(capacity=cfg.buffer_capacity, grid_size=10, device=device)
+        buffer.learn_rule = cfg.learn_rule
+        trainer = CooperativeMPSTrainer(
+            encoder=encoder,
+            buffer=buffer,
+            device=device,
+            batch_size=cfg.batch_size,
+            lr=cfg.lr,
+            head_lr_scale=cfg.head_lr_scale,
+            lock_after_episodes=cfg.lock_after_episodes,
+        )
     archiver = EpisodeArchiver(session_dir)
     if cfg.eval_from is not None:
         trainer.load_checkpoint(Path(cfg.eval_from))
@@ -202,15 +245,27 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
     print("Metal shaders warmed up.")
 
     # 3. Connect SO-101 leader & follower + calibrate MacBook mic.
-    rig = SO101Rig(RigConfig(max_step_deg=cfg.max_step_deg, follower_accel=cfg.follower_accel))
+    rig = SO101Rig(RigConfig(max_step_deg=cfg.max_step_deg, follower_accel=cfg.follower_accel, wrist_guard=cfg.wrist_guard,
+                              elbow_torque_limit=cfg.elbow_torque_limit, rest_check=cfg.rest_check))
     sm = TakeoverStateMachine(sync_speed_dps=cfg.sync_speed_dps)
-    executor = ChunkExecutor(max_step=cfg.max_step_deg, control_hz=cfg.hz)
+    if cfg.vision.startswith("paper"):   # the paper's policy: the paper's own smoothing, limits and choice of candidate
+        from live_imitation.paper_executor import PaperChunkExecutor
+        executor: ChunkExecutor = PaperChunkExecutor(max_step=cfg.max_step_deg, control_hz=cfg.hz)
+    else:
+        executor = ChunkExecutor(max_step=cfg.max_step_deg, control_hz=cfg.hz)
     mic = MicVoiceTrigger(
         threshold=cfg.mic_thresh if cfg.mic_thresh is not None else 0.025,
         device=cfg.mic_device,
     )
 
     print("Connecting to SO-101 leader & follower...")
+    # From here on, however this process ends (quit, Ctrl-C, an error, a kill), both arms go limp.
+    # shutdown() is safe to call twice, so the normal exit below and this one do not clash.
+    atexit.register(lambda: rig.shutdown())
+    try:
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
+    except ValueError:       # not the main thread (a test harness): the normal exit path still runs
+        pass
     rig.connect()
 
     mic_cal_stats: dict | None = None
@@ -258,7 +313,7 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
         "    w          : mark SUCCESS (y=1) immediately (even from HUMAN!) -> STANDBY\n"
         "    f          : mark FAIL    (y=0) & archive only                -> STANDBY\n"
         "    k          : (--learn approved) keep the network's driving for training; k again to stop\n"
-        "  q / Ctrl-C   : save checkpoint & safe shutdown (leader limp, follower holding)\n"
+        "  q / Ctrl-C   : save checkpoint & safe shutdown (both arms go limp: SUPPORT THE ARM)\n"
     )
 
     dt_target = 1.0 / cfg.hz
@@ -346,8 +401,13 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
         rig.disable_leader_torque()
         sm.exit_to_auto()
         mic.disarm()
-        # Preserve executor.last_cmd so bootstrap tick keeps exact gravity-comp Goal_Position!
-        executor.clear_chunk()
+        if in_episode:
+            # Preserve executor.last_cmd so bootstrap tick keeps exact gravity-comp Goal_Position!
+            executor.clear_chunk()
+        else:
+            # Outside an episode the arm lets go: it holds where it IS, not where the leader last pointed. A push
+            # that was under way stops here, instead of being held at full lead until someone notices.
+            executor.reset(rig.send_follower(fq, fq))
         log_event("HOLDING [you start]: the network does not drive this episode ('w' / 'f' ends it)" if human_start and in_episode else msg)
 
     def stop_keeping(why: str, trim: bool = True) -> None:
@@ -574,25 +634,42 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
 
                 # 3. Control step
                 if not in_episode:
+                    standby_cmd = None       # what the follower is sent this tick (None = nothing: it holds its last goal)
                     if sm.mode == ControlMode.SYNCING:
                         leader_wp, became_ready = sm.step_sync(leader_q, now=t_start)
                         rig.send_leader(leader_wp, leader_q)
                         if became_ready and mic.enabled:
                             mic.arm(debounce_s=0.35)
                             log_event("SYNCED! Grab leader -> say 'GO' (or SPACE)")
-                        rig.send_follower(sm.hold_follower_q, follower_q)
+                        standby_cmd = rig.send_follower(sm.hold_follower_q, follower_q)
                     elif sm.mode == ControlMode.HUMAN:
                         cmd_q = rig.send_follower(leader_q, follower_q)
                         executor.record_commanded(cmd_q)
+                        standby_cmd = cmd_q
                     elif going_home_ramp is not None:
                         elapsed = t_start - going_home_t0
                         wp = going_home_ramp.waypoint(elapsed)
                         cmd_q = rig.send_follower(wp, follower_q)
                         executor.record_commanded(cmd_q)
+                        standby_cmd = cmd_q
                         if going_home_ramp.is_ramp_done(elapsed):
                             going_home_ramp = None
                             if try_ended is None:
                                 log_event("At Home pose — reset object and press 'n' (or Enter)")
+                    # Outside an episode nothing is recorded, so every tick's telemetry goes to the standby log.
+                    manual = sm.mode == ControlMode.HUMAN
+                    if True:    # read on every tick, logged or not: this read is also what feeds the rig's stall watch
+                        loads_pct, currents_ma = rig.read_follower_effort()
+                        if standby_log is not None:
+                            what = ("SYNCING" if sm.mode == ControlMode.SYNCING else "MANUAL" if manual
+                                    else "HOLDING" if standby_cmd is None else "GLIDING_HOME")
+                        if standby_cmd is None:
+                            standby_cmd = executor.last_cmd
+                        if standby_log is not None:
+                            standby_log.write(t_start - session_t0, what, follower_q, standby_cmd, leader_q, loads_pct, currents_ma,
+                                              getattr(rig, "follower_temp_c", None), getattr(rig, "follower_fault", None))
+                        if push_win is not None and manual:
+                            push_win.publish(follower_q, standby_cmd, loads_pct, currents_ma)
                 else:
                     if sm.mode == ControlMode.SYNCING:
                         leader_wp, became_ready = sm.step_sync(leader_q, now=t_start)
@@ -655,10 +732,13 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
 
                     # Passive STS3215 effort telemetry (Present_Load % + Present_Current mA, ~1 ms)
                     loads_pct, currents_ma = rig.read_follower_effort()
+                    if push_win is not None:
+                        push_win.publish(follower_q, cmd_q, loads_pct, currents_ma)
 
                     rec.add(pair_u8, follower_q, cmd_q, h_flag, t_start, loads_pct, currents_ma,
                             keep=int(keeping and h_flag == 0 and sm.mode == ControlMode.AUTO),
-                            target=target_q if network_drove else None)
+                            target=target_q if network_drove else None,
+                            third=third_cam.latest().rgb if third_cam is not None else None)
                     if eval_plan is not None and len(rec) >= limit_ticks:
                         end_try("time_limit", None, follower_q, t_start)
 
@@ -732,7 +812,13 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
                                             if keeping else v_banner + "  'k'=KEEP")
                         else:
                             v_banner = f"Ep {episode_id} AUTO [HOLD demo {buffer.success_episodes}/{cfg.lock_after_episodes}] | SPACE=steer  'w'=SUCCESS"
-                    viewer.publish(pair_u8, v_mode, v_banner, telemetry)
+                    held = getattr(rig, "wrist_held_deg", 0.0)
+                    if held > 0.5:   # the follower's wrist is not where it was asked to be: say why
+                        v_banner = f"WRIST GUARD (-{held:.0f} deg) | {v_banner}"
+                    if third_cam is not None:
+                        viewer.publish(pair_u8, v_mode, v_banner, telemetry, third=third_cam.latest().rgb)
+                    else:
+                        viewer.publish(pair_u8, v_mode, v_banner, telemetry)
                 if guide_win is not None and not in_episode:
                     guide_win.show(cams.front.latest().raw_bgr, shown_plan.number)
                 if in_review is not None:
@@ -772,10 +858,16 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
             review_win.close()
         if guide_win is not None:
             guide_win.close()
+        if push_win is not None:
+            push_win.close()
+        if standby_log is not None:
+            standby_log.close()
         if viewer is not None:
             viewer.close()
+        if third_cam is not None:
+            third_cam.close()
         cams.close()
-        arm_state = rig.shutdown(release_torque=cfg.release_on_exit)
+        arm_state = rig.shutdown()
         print(f"\nShutdown complete: leader=torque-off, follower={arm_state}")
 
     summary = session_summary(

@@ -1,0 +1,8 @@
+{
+  "about": "Where each joint reads with the arm folded at rest. A horn re-mounted one tooth off shifts a reading by 14.4 deg, so a joint outside its tolerance at startup stops the run (live_imitation/servo_checks.py). Shoulder lift and elbow rest on their stops (109 episode starts on 24 and 28 Dec 2026: lift -102.9 to -99.7, elbow 94.9 to 96.8). Pan has no stop, so its tolerance is wider. The wrist joints rest differently from day to day and are not checked here.",
+  "joints": {
+    "shoulder_lift": {"deg": -101.5, "tol": 6.0},
+    "elbow_flex": {"deg": 96.0, "tol": 6.0},
+    "shoulder_pan": {"deg": -5.0, "tol": 8.0}
+  }
+}

@@ -198,7 +198,7 @@ def check(summary: dict, rig: FakeRig, session: Path) -> None:
     assert moved > 0.5, moved
     print(f"ok  the network's commands moved the arm ({moved:.1f} deg of travel in its first 2.5 s)")
 
-    assert rig.shut_down and summary["arm_shutdown_state"] == "holding"
+    assert rig.shut_down and summary["arm_shutdown_state"] == "torque-off"
     work = summary["loop_work_ms"]
     assert work["median"] < 25.0, work
     shown = FakeViewer.banners

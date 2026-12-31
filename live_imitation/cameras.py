@@ -17,6 +17,30 @@ import numpy as np
 
 FRONT_NAME = "HD Pro Webcam C920"
 WRIST_NAME = "USB2.0_CAM1"
+TEAR_BORDER_ROWS = 3   # rows at the top and bottom of the 140 px picture the tear check skips
+WRIST_USB_LOCATION = "0x01140000"   # port the wrist camera is on; scripts/camera_check.py lists them
+
+
+def usb_location(unique_id: str) -> str:
+    """A USB camera's unique id is its USB location followed by 8 digits of vendor and product."""
+    if not unique_id.startswith("0x") or len(unique_id) < 11:
+        return "?"
+    return f"0x{int(unique_id[2:-8], 16):08x}"
+
+
+def pick_wrist(cams: list[tuple[str, str]], wrist_name: str = WRIST_NAME) -> int | None:
+    """Index of the wrist camera in (name, unique id) pairs. Same name twice: the port decides."""
+    matches = [i for i, (name, _) in enumerate(cams) if name == wrist_name]
+    if len(matches) <= 1:
+        return matches[0] if matches else None
+    on_port = [i for i in matches if usb_location(cams[i][1]) == WRIST_USB_LOCATION]
+    if on_port:
+        return on_port[0]
+    where = ", ".join(usb_location(cams[i][1]) for i in matches)
+    print(f"{len(matches)} cameras are named {wrist_name} (on {where}); none is on the "
+          f"wrist port {WRIST_USB_LOCATION}. Run scripts/camera_check.py, then set "
+          f"WRIST_USB_LOCATION in cameras.py or pass --wrist-cam.")
+    return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,7 +72,7 @@ def discover_macos_cameras(
     )
     names = [name for name, _ in cams]
     front_idx = names.index(front_name) if front_name in names else None
-    wrist_idx = names.index(wrist_name) if wrist_name in names else None
+    wrist_idx = pick_wrist(cams, wrist_name)
     return names, front_idx, wrist_idx
 
 
@@ -72,6 +96,9 @@ def detect_tear(rgb: np.ndarray, prev_rgb: np.ndarray | None) -> tuple[bool, boo
         return False, True
     # Horizontal tear check: compare adjacent row jumps against median row jump
     row_diff = np.abs(rgb[1:].astype(np.int16) - rgb[:-1].astype(np.int16)).mean(axis=(1, 2))
+    # The outermost rows are left out: a scene edge at the picture's border (the table's dark
+    # front edge) is a steady jump there, and a tear only matters inside the picture.
+    row_diff = row_diff[TEAR_BORDER_ROWS:-TEAR_BORDER_ROWS]
     med = float(np.median(row_diff))
     mx = float(row_diff.max())
     # A clean 140x140 scene rarely has a single scanline jump > 65 while median < 12

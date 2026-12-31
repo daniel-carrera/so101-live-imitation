@@ -67,7 +67,7 @@ class FakeRig:
         self.leader = np.asarray(cmd, dtype=np.float32).copy()
         return cmd
 
-    def shutdown(self, release_torque: bool = False) -> str:
+    def shutdown(self, release_torque: bool = True) -> str:
         self.shut_down = True
         return "torque-off" if release_torque else "holding"
 
@@ -170,6 +170,6 @@ class FakeViewer:
     def poll_keys(self) -> list[str]:
         return []
 
-    def publish(self, pair_rgb, mode, banner: str, telemetry: str = "") -> None:
+    def publish(self, pair_rgb, mode, banner: str, telemetry: str = "", third=None) -> None:
         if not FakeViewer.banners or FakeViewer.banners[-1] != banner:
             FakeViewer.banners.append(banner)

@@ -1,0 +1,66 @@
+{
+  "name": "cube_quick_5",
+  "note": "Quick comparison: three practice spots (A3, B1, C2) and two test-only spots (B2, A1) of cube_6_3, same positions and tray.",
+  "object": "orange",
+  "object_size_mm": 30,
+  "tolerance_mm": 5,
+  "goals": [
+    {
+      "name": "tray",
+      "centre_mm": [
+        187.4,
+        106.6
+      ],
+      "size_mm": [
+        72,
+        80
+      ]
+    }
+  ],
+  "task": {
+    "success": "object_in_goal",
+    "goal": "tray"
+  },
+  "spots": [
+    {
+      "name": "A3",
+      "centre_mm": [
+        25,
+        125
+      ],
+      "role": "practice"
+    },
+    {
+      "name": "B1",
+      "centre_mm": [
+        75,
+        25
+      ],
+      "role": "practice"
+    },
+    {
+      "name": "C2",
+      "centre_mm": [
+        125,
+        75
+      ],
+      "role": "practice"
+    },
+    {
+      "name": "B2",
+      "centre_mm": [
+        75,
+        75
+      ],
+      "role": "test"
+    },
+    {
+      "name": "A1",
+      "centre_mm": [
+        25,
+        25
+      ],
+      "role": "test"
+    }
+  ]
+}

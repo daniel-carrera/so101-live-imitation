@@ -1,0 +1,71 @@
+{
+  "arch": "tiny",
+  "batch": 32,
+  "simulated": {
+    "delay_ms_one_way": 40.0,
+    "down_mbit": 100.0,
+    "up_mbit": 20.0
+  },
+  "wrong_token_refused": true,
+  "status_round_trip_ms_localhost": 0.2,
+  "uploads_localhost": [
+    {
+      "episode": 1,
+      "ticks": 349,
+      "megabytes": 12.9,
+      "seconds": 0.302
+    },
+    {
+      "episode": 2,
+      "ticks": 414,
+      "megabytes": 16.0,
+      "seconds": 0.368
+    }
+  ],
+  "first_weights_after_s": 0.39,
+  "weights_megabytes": 13.88,
+  "weights_fetch_s_localhost": 0.058,
+  "weights_install_ms": 3.1,
+  "plan_ok": true,
+  "plan_changed_with_new_weights": true,
+  "plan_ms_cpu_2_threads": 20.1,
+  "weights_keep_arriving": true,
+  "status_round_trip_ms_simulated": 100.4,
+  "weights_fetch_s_simulated": 1.88,
+  "upload_simulated": {
+    "megabytes": 12.2,
+    "seconds": 7.16
+  },
+  "weights_age_s_while_connected": {
+    "median": 2.66,
+    "max": 3.55
+  },
+  "cut_mid_upload": {
+    "failed_attempts": 1,
+    "confirmed_after_retry": true,
+    "episodes_on_learner_grew_by": 1
+  },
+  "outage_6s": {
+    "plans_made": 26,
+    "all_plans_ok": true,
+    "weights_version_frozen": true,
+    "link_ok_flag": false,
+    "weights_age_s_at_end": 8.8,
+    "failed_weight_requests": 4,
+    "recovered_after_s": 3.4
+  },
+  "learner_at_end": {
+    "grad_steps": 770,
+    "version": 154,
+    "frames": 1112,
+    "success_episodes": 4,
+    "loss_ema": 0.12020875119587424,
+    "error": null
+  },
+  "learner_steps_per_s_cpu": 19.2,
+  "learner_saved_checkpoint": true,
+  "bytes_through_relay": {
+    "up_megabytes": 57.0,
+    "down_megabytes": 279.6
+  }
+}
