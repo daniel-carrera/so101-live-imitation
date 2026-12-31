@@ -7,37 +7,34 @@ This is a from-scratch build of the idea in Stanford's [Live Imitation paper](ht
 ## The system
 
 ```mermaid
-flowchart LR
-    subgraph rig["Rig"]
-        leader["Leader arm<br/>(the person's hands)"]
-        follower["Follower arm<br/>6 STS3215 servos"]
-        cams["Front + wrist cameras<br/>640x480, 30 Hz"]
-    end
+flowchart TB
+    leader["Leader arm<br/>moved by the person"]
+    cams["Front and wrist cameras<br/>640x480, 30 Hz"]
 
-    subgraph mac["Laptop (Apple M4 Max), one process"]
-        loop["Control loop, 20 Hz<br/>takeover clutch, step clamp"]
-        planner["Planner, 5 Hz<br/>vision encoder -> diffusion head<br/>-> 5-step plan"]
-        buffer["Replay buffer<br/>person's steps, successful episodes"]
+    subgraph mac["Laptop (M4 Max)"]
+        direction TB
+        planner["Planner, 5 Hz<br/>vision encoder, then diffusion head<br/>gives a 5-step plan"]
+        loop["Control loop, 20 Hz<br/>takeover clutch, step clamp, servo checks"]
+        buffer["Replay buffer<br/>the person's steps from successful episodes"]
         trainer["Trainer<br/>shares the GPU with the planner"]
-        safety["Servo checks<br/>before torque, while running, on exit"]
     end
 
+    follower["Follower arm<br/>6 STS3215 servos"]
     cloud["Cloud GPU learner (optional)<br/>the paper's ResNet-34 recipe"]
 
-    cams --> planner
-    follower -- "joint angles, load, current" --> loop
+    cams -- "pictures" --> planner
     leader -- "joint angles" --> loop
     planner -- "plan" --> loop
-    loop -- "position commands" --> follower
-    loop -- "episode" --> buffer
-    buffer --> trainer
+    loop -- "commands" --> follower
+    follower -- "angles, load" --> loop
+    loop -- "finished episode" --> buffer
+    buffer -- "batches" --> trainer
     trainer -- "new weights, continuously" --> planner
-    safety -.-> loop
-    buffer -. "episodes over an SSH tunnel" .-> cloud
+    buffer -. "episodes, over SSH" .-> cloud
     cloud -. "weights" .-> planner
 ```
 
-**One tick (50 ms).** The loop reads both arms and sends the follower one position command. Every fourth tick the planner turns the two camera pictures and the joint angles into a plan for the next five ticks. The plan request is hidden inside the spare time of a tick, so the arm never waits for the network.
+**One tick (50 ms).** Everything on the laptop runs in one process. The loop reads both arms and sends the follower one position command. Every fourth tick the planner turns the two camera pictures and the joint angles into a plan for the next five ticks. The plan request is hidden inside the spare time of a tick, so the arm never waits for the network.
 
 **Who is driving.** The network drives until the person presses the spacebar. The leader arm then glides to match the follower, and a spoken word hands over control one to one. A second word hands it back. Because the leader is moved to the follower first, a takeover does not jolt the arm.
 
