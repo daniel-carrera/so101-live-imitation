@@ -30,6 +30,7 @@ from pathlib import Path
 
 from lerobot.motors import Motor, MotorNormMode
 from lerobot.motors.feetech import FeetechMotorsBus
+from lerobot.motors.motors_bus import get_address
 
 FOLLOWER_PORT = "/dev/tty.usbmodem5B790175951"
 IDS = {"shoulder_pan": 1, "shoulder_lift": 2, "elbow_flex": 3, "wrist_flex": 4, "wrist_roll": 5, "gripper": 6}
@@ -54,11 +55,32 @@ class OneMotor:
         self.bus = FeetechMotorsBus(port=port, motors={name: Motor(IDS[name], "sts3215", MotorNormMode.DEGREES)})
         self.bus.connect(handshake=True)
 
+    # A servo that has tripped a protection sets a fault bit in EVERY reply (32 overload, 8 over-current,
+    # 4 overheat, 2 angle sensor, 1 voltage). The library raises on such a reply even though the value in it
+    # is good and a write in it was carried out. Here the bits are kept in `fault` and the value is used, so a
+    # tripped servo can still be read, and can still be switched off. A reply that never arrives still raises.
+    fault = 0
+
+    def _where(self, register: str) -> tuple[int, int, int]:
+        motor = self.bus.motors[self.name]
+        addr, length = get_address(self.bus.model_ctrl_table, motor.model, register)
+        return addr, length, motor.id
+
     def read(self, register: str) -> int:
-        return int(self.bus.read(register, self.name, normalize=False))
+        addr, length, id_ = self._where(register)
+        value, _, self.fault = self.bus._read(addr, length, id_, num_retry=2, raise_on_error=False,
+                                              err_msg=f"read {register}")
+        if not self.bus._is_comm_success(_):
+            raise ConnectionError(f"No reply reading {register} from {self.name}")
+        return int(self.bus._decode_sign(register, {id_: value})[id_])
 
     def write(self, register: str, value: int) -> None:
-        self.bus.write(register, self.name, int(value), normalize=False)
+        addr, length, id_ = self._where(register)
+        value = int(self.bus._encode_sign(register, {id_: int(value)})[id_])
+        comm, self.fault = self.bus._write(addr, length, id_, value, num_retry=2, raise_on_error=False,
+                                           err_msg=f"write {register}")
+        if not self.bus._is_comm_success(comm):
+            raise ConnectionError(f"No reply writing {register} to {self.name}")
 
     def sample(self) -> tuple[int, float, float]:
         """Position (ticks), current (mA, signed), load (% of full drive, signed)."""

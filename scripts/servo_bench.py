@@ -49,7 +49,7 @@ def snapshot(motor: OneMotor) -> dict[str, float]:
     pos, current, load = motor.sample()
     return {"pos": pos, "goal": motor.read("Goal_Position"), "current_ma": current, "load_pct": load,
             "status": motor.read("Status"), "torque_on": motor.read("Torque_Enable"),
-            "temp_c": motor.read("Present_Temperature")}
+            "temp_c": motor.read("Present_Temperature"), "fault": motor.fault}
 
 
 class Log:
@@ -76,7 +76,8 @@ class Log:
 
 def limp(motor: OneMotor, torque_limit: int | None = None) -> None:
     try:
-        motor.bus.disable_torque(motor.name)
+        motor.write("Torque_Enable", 0)
+        motor.write("Lock", 0)
         if torque_limit is not None:
             motor.write("Torque_Limit", torque_limit)
     except Exception as err:
@@ -204,6 +205,15 @@ def stall(motor: OneMotor, ceiling: int, seconds: float, lead_deg: float, max_te
     loads = [abs(r["load_pct"]) for r in rows]
     peak = max(loads)
     dropped = next((r["t_s"] for r in rows if r["t_s"] > 0.3 and abs(r["load_pct"]) < 0.6 * peak), None)
+    tripped = next((r for r in rows if r["fault"]), None)
+    if tripped is not None:
+        after = [r for r in rows if r["t_s"] > tripped["t_s"] + 0.3] or rows[-1:]
+        print(f"  fault bits {tripped['fault']} (32 = overload) first seen at {tripped['t_s']:.2f} s. After it: "
+              f"drive {min(abs(r['load_pct']) for r in after):.0f}-{max(abs(r['load_pct']) for r in after):.0f}%, "
+              f"current {min(abs(r['current_ma']) for r in after):.0f}-{max(abs(r['current_ma']) for r in after):.0f} mA, "
+              f"torque switch {sorted({r['torque_on'] for r in after})}, fault bits {sorted({r['fault'] for r in after})}")
+    else:
+        print("  no fault bit in any reply")
     print(f"Stopped: {why}. Ceiling {ceiling / 10:.0f}%; servo's overload level {overload}%, fallback {fallback}%.")
     print(f"  drive: peak {peak:.0f}%, at the end {loads[-1]:.0f}%   current: peak {max(abs(r['current_ma']) for r in rows):.0f} mA, "
           f"at the end {abs(rows[-1]['current_ma']):.0f} mA")
