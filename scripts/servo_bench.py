@@ -14,7 +14,7 @@ Add --motor NAME for a servo other than the elbow (default elbow_flex = id 3).
 
 What each test does to the servo:
   registers   nothing.
-  goal-clamp  horn FREE. Moves up to about 20 deg at 20% torque. Nothing saved is changed.
+  goal-clamp  horn FREE. Moves up to about 40 deg at 20% torque. Nothing saved is changed.
   outside     horn FREE. Narrows the servo's saved upper limit for a few seconds so that the servo sits outside it,
               then puts the limit back. If power is lost mid-test the narrowed limit stays: run `outside` again or
               re-write the calibration. The live script's startup check would refuse the servo until then.
@@ -98,8 +98,8 @@ def goal_clamp(motor: OneMotor) -> None:
     """Q1. Write a goal 20 deg past the upper limit. What does the goal register say, and where does the servo go?"""
     high = motor.read("Max_Position_Limit")
     start, _, _ = motor.sample()
-    if not high - 15 * TICKS_PER_DEG <= start <= high:
-        sys.exit(f"Turn the horn to within 15 deg below the upper limit first (limit {high}, now {start}).")
+    if not high - 40 * TICKS_PER_DEG <= start <= high:
+        sys.exit(f"Turn the horn to within 40 deg below the upper limit first (limit {high}, now {start}).")
     wanted = min(4095, round(high + 20 * TICKS_PER_DEG))
     old_limit = motor.read("Torque_Limit")
     log = Log(motor, "goal_clamp")
