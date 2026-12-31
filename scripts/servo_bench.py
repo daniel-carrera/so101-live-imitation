@@ -182,7 +182,7 @@ def stall(motor: OneMotor, ceiling: int, seconds: float, lead_deg: float, max_te
         sys.exit(f"Not started: position {start} and goal {goal} must both be inside the servo's limits {low}-{high}. "
                  f"Use a smaller --lead, or the other direction (a negative --lead).")
     log = Log(motor, f"stall_{ceiling}")
-    why = f"{seconds:g} s reached"
+    why, hot = f"{seconds:g} s reached", 0
     try:
         motor.write("Goal_Position", start)
         motor.write("Torque_Limit", ceiling)
@@ -191,7 +191,8 @@ def stall(motor: OneMotor, ceiling: int, seconds: float, lead_deg: float, max_te
         t0 = time.perf_counter()
         while time.perf_counter() - t0 < seconds:
             r = log.row(motor)
-            if r["temp_c"] >= max_temp_c:
+            hot = hot + 1 if r["temp_c"] >= max_temp_c else 0   # two in a row: one garbled reply read 81 C at 26 C
+            if hot >= 2:
                 why = f"{max_temp_c} C reached"
                 break
             if abs(r["pos"] - start) > 8 * TICKS_PER_DEG:
