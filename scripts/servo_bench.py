@@ -172,13 +172,20 @@ def stall(motor: OneMotor, ceiling: int, seconds: float, lead_deg: float) -> Non
     old_limit = motor.read("Torque_Limit")
     overload, fallback = motor.read("Overload_Torque"), motor.read("Protective_Torque")
     start, _, _ = motor.sample()
+    low, high = motor.read("Min_Position_Limit"), motor.read("Max_Position_Limit")
+    goal = round(start + lead_deg * TICKS_PER_DEG)
+    # Both must be inside the servo's own window. Outside it the servo swaps in the limit as its target
+    # (bench test `outside`), and the push would not be the one asked for.
+    if not (low <= start <= high and low <= goal <= high):
+        sys.exit(f"Not started: position {start} and goal {goal} must both be inside the servo's limits {low}-{high}. "
+                 f"Use a smaller --lead, or the other direction (a negative --lead).")
     log = Log(motor, f"stall_{ceiling}")
     why = f"{seconds:g} s reached"
     try:
         motor.write("Goal_Position", start)
         motor.write("Torque_Limit", ceiling)
         motor.write("Torque_Enable", 1)
-        motor.write("Goal_Position", round(start + lead_deg * TICKS_PER_DEG))
+        motor.write("Goal_Position", goal)
         t0 = time.perf_counter()
         while time.perf_counter() - t0 < seconds:
             r = log.row(motor)
@@ -211,7 +218,7 @@ def main() -> None:
     p.add_argument("--port", default=FOLLOWER_PORT)
     p.add_argument("--ceiling", type=int, default=900, help="stall: Torque_Limit, 0-1000 (default 900)")
     p.add_argument("--seconds", type=float, default=6.0, help="stall: longest push (default 6, at most 10)")
-    p.add_argument("--lead", type=float, default=30.0, help="stall: how far ahead the command is, deg (default 30)")
+    p.add_argument("--lead", type=float, default=30.0, help="stall: how far ahead the command is, deg (default 30; negative pushes toward lower ticks)")
     args = p.parse_args()
     motor = OneMotor(args.motor, args.port)
     try:
