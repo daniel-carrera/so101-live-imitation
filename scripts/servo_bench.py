@@ -165,10 +165,11 @@ def outside(motor: OneMotor) -> None:
           else "  -> it stayed where it was: the 30 Dec reading is NOT what happened" if abs(moved) < 3 else "  -> unclear: read the log")
 
 
-def stall(motor: OneMotor, ceiling: int, seconds: float, lead_deg: float) -> None:
+def stall(motor: OneMotor, ceiling: int, seconds: float, lead_deg: float, max_temp_c: int = MAX_TEMP_C) -> None:
     """Q3/Q4. Horn blocked, command lead_deg ahead, torque ceiling as given. Watch whether and when the drive drops."""
-    if motor.read("Present_Temperature") > 45:
-        sys.exit("The servo is above 45 C. Let it cool first.")
+    now_c = motor.read("Present_Temperature")
+    if now_c >= max_temp_c - 3:
+        sys.exit(f"Not started: the servo is at {now_c} C and the test stops at {max_temp_c} C. Let it cool first.")
     old_limit = motor.read("Torque_Limit")
     overload, fallback = motor.read("Overload_Torque"), motor.read("Protective_Torque")
     start, _, _ = motor.sample()
@@ -189,8 +190,8 @@ def stall(motor: OneMotor, ceiling: int, seconds: float, lead_deg: float) -> Non
         t0 = time.perf_counter()
         while time.perf_counter() - t0 < seconds:
             r = log.row(motor)
-            if r["temp_c"] >= MAX_TEMP_C:
-                why = f"{MAX_TEMP_C} C reached"
+            if r["temp_c"] >= max_temp_c:
+                why = f"{max_temp_c} C reached"
                 break
             if abs(r["pos"] - start) > 8 * TICKS_PER_DEG:
                 why = "the horn moved 8 deg: it is not blocked"
@@ -218,6 +219,7 @@ def main() -> None:
     p.add_argument("--port", default=FOLLOWER_PORT)
     p.add_argument("--ceiling", type=int, default=900, help="stall: Torque_Limit, 0-1000 (default 900)")
     p.add_argument("--seconds", type=float, default=6.0, help="stall: longest push (default 6, at most 10)")
+    p.add_argument("--max-temp", type=int, default=MAX_TEMP_C, help=f"stall: stop when the servo reads this many C (default {MAX_TEMP_C})")
     p.add_argument("--lead", type=float, default=30.0, help="stall: how far ahead the command is, deg (default 30; negative pushes toward lower ticks)")
     args = p.parse_args()
     motor = OneMotor(args.motor, args.port)
@@ -231,7 +233,7 @@ def main() -> None:
         elif args.command == "outside":
             outside(motor)
         else:
-            stall(motor, args.ceiling, min(args.seconds, 10.0), args.lead)
+            stall(motor, args.ceiling, min(args.seconds, 10.0), args.lead, args.max_temp)
     finally:
         motor.close()
 
