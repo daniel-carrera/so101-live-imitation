@@ -73,7 +73,7 @@ case "$cmd" in
     remote "cd '$REMOTE_DIR' && umask 077 && printf '%s' '$LI_CLOUD_TOKEN' > .token && python3 -c 'import numpy' 2>/dev/null || pip install -q numpy"
     echo "Code copied to $REMOTE_DIR" ;;
   push-session)
-    name="${1:?which session? e.g. 20261219_160803}"; src="${SESSIONS:-./results/sessions}/$name"
+    name="${1:?which session? e.g. 20261219_160803}"; src="${SESSIONS:-$REPO/results/sessions}/$name"
     [ -d "$src" ] || { echo "No such session: $src"; exit 1; }
     remote "mkdir -p '$REMOTE_DIR/sessions/$name'"
     (cd "$src" && COPYFILE_DISABLE=1 tar --no-xattrs -cf - ep_*.npz) | remote "tar --no-same-owner -xf - -C '$REMOTE_DIR/sessions/$name'"

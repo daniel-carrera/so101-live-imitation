@@ -13,7 +13,7 @@ The released system starts with 10 successful demonstrations. A diffusion policy
 
 ## Proposed setup
 
-Start with one leader–follower pair and the cube study placement and scoring tools. Register the light box again after remounting. The M4 Max would control the arm and run inference. Cloud GPUs would train on uploaded episodes and send updated weights back periodically. Measure how long corrections take to reach the Mac.
+Start with one leader–follower pair and the cube study's placement and scoring tools. Register the light box again after remounting. The M4 Max would control the arm and run inference. Cloud GPUs would train on uploaded episodes and send updated weights back periodically. Measure how long corrections take to reach the Mac.
 
 ## First test — local inference
 
@@ -48,6 +48,6 @@ The default input is the local LeRobot cache for `tolrad-spread-v1`. Use `--data
 
 The timed path includes two centered crops from 640 × 480 to 128 × 128, normalization, the ResNet-34 encoder, ten DDIM steps for eight candidate sequences, a synchronized CPU readback, smoothing and selection. The filter uses observed action ranges as timing proxies. It has no motor interface. The test excludes camera capture, video decoding, cloud weight updates and robot communication.
 
-The [PyTorch port](policy.py) follows Stanford’s [networks](https://github.com/Aneeshers/live-imitation/blob/80b95d418603a77c30ae52533fc42230d83374bb/learner/networks.py) and [sampler](https://github.com/Aneeshers/live-imitation/blob/80b95d418603a77c30ae52533fc42230d83374bb/learner/policy.py). The CPU check compares two executions of the port. Original JAX checkpoint compatibility remains untested.
+The [PyTorch port](benchmarks/policy.py) follows Stanford’s [networks](https://github.com/Aneeshers/live-imitation/blob/80b95d418603a77c30ae52533fc42230d83374bb/learner/networks.py) and [sampler](https://github.com/Aneeshers/live-imitation/blob/80b95d418603a77c30ae52533fc42230d83374bb/learner/policy.py). The CPU check compares two executions of the port. Original JAX checkpoint compatibility remains untested.
 
 [Stanford timing and hardware details](https://github.com/Aneeshers/live-imitation/blob/master/docs/TUTORIAL.md)

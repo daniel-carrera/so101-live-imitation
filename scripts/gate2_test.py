@@ -76,7 +76,7 @@ def main() -> None:
     p.add_argument("--mic-device", default=None, help="Audio input device name/index (default: MacBook Pro Mic)")
     p.add_argument("--no-mic", action="store_true", help="Disable voice trigger (Spacebar only)")
     p.add_argument("--release-on-exit", action="store_true", help="Disable follower torque on exit (SUPPORT ARM!)")
-    p.add_argument("--out", type=Path, default=Path("./results/gate2"))
+    p.add_argument("--out", type=Path, default=Path(__file__).resolve().parents[1] / "results" / "gate2")
     args = p.parse_args()
 
     rig = SO101Rig(RigConfig(max_step_deg=args.max_step))

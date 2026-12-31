@@ -100,7 +100,7 @@ class LiveSessionConfig:
     elbow_torque_limit: int = 600       # the elbow servo's ceiling on its own drive, out of 1000 (RigConfig)
     standby_log: bool = True            # save telemetry for every tick outside an episode (live_imitation/standby_log.py)
     push_view: bool = False             # a 3D window of the arm, the leader's command and the push between them (live_imitation/push_view.py)
-    sessions_root: Path = Path("./results/sessions")
+    sessions_root: Path = Path(__file__).resolve().parents[1] / "results" / "sessions"
 
 
 def _rms_bar(rms: float, thresh: float, width: int = 10) -> str:

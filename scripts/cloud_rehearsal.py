@@ -29,7 +29,7 @@ from live_imitation.buffer import EpisodeData  # noqa: E402
 from live_imitation.cloud.client import CloudTrainer, Link  # noqa: E402
 from live_imitation.cloud.netsim import NetSim  # noqa: E402
 
-SESSIONS = Path("./results/sessions")
+SESSIONS = REPO / "results" / "sessions"
 
 
 def load_episode(path: str) -> EpisodeData:

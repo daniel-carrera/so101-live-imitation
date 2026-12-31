@@ -1,6 +1,6 @@
 # Cloud baseline: checklist, design choices and what was tested
 
-Branch `cloud-baseline`, worktree `.`.
+Branch `cloud-baseline`, its own worktree.
 Nothing here is on `main`. No account exists yet and nothing has been rented. Why RunPod and this machine:
 [cloud_baseline_plan.md](cloud_baseline_plan.md).
 
