@@ -34,7 +34,21 @@ def test_a_cut_short_last_line_is_dropped():
     log.close()
     with log.path.open("a") as f:
         f.write("0.050,MANUAL,1.0,2.0")
-    assert len(read(log.path)["t_s"]) == 1 and len(HEADER) == 32
+    assert len(read(log.path)["t_s"]) == 1 and len(HEADER) == 44
+
+
+def test_temperature_and_faults_are_logged_and_an_old_log_still_reads():
+    folder = Path(tempfile.mkdtemp(prefix="standby_log_"))
+    log = StandbyLog(folder)
+    log.write(0.0, "HOLDING", np.zeros(6), np.zeros(6), np.zeros(6), np.zeros(6), np.zeros(6), np.full(6, 31.0), np.array([0, 0, 32, 0, 0, 0]))
+    log.write(0.05, "HOLDING", np.zeros(6), np.zeros(6), np.zeros(6), np.zeros(6), np.zeros(6))      # a caller that has neither
+    log.close()
+    got = read(log.path)
+    assert got["temp"][0, 0] == 31 and got["fault"][0, 2] == 32 and np.isnan(got["temp"][1]).all()
+    old = folder / "old.csv"                         # a log written before these two groups existed
+    old.write_text(",".join(HEADER[:32]) + "\n" + ",".join(["0.000", "MANUAL"] + ["1.0"] * 30) + "\n")
+    got = read(old)
+    assert got["current"].shape == (1, 6) and "temp" not in got
 
 
 def test_the_live_loop_writes_it():

@@ -11,9 +11,9 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from live_imitation.robot import JOINT_NAMES, SO101Rig, StallShutdown
+from live_imitation.robot import JOINT_NAMES, FaultShutdown, SO101Rig, StallShutdown
 from live_imitation.servo_checks import (
-    ELBOW_CUTOUT, StallWatch, hold_problems, rest_pose_problems, set_elbow_cutout, startup_problems, tooth_tolerance,
+    ELBOW_CUTOUT, FaultWatch, StallWatch, ceiling_problems, fault_names, hold_problems, rest_pose_problems, set_elbow_cutout, startup_problems, tooth_tolerance,
 )
 
 CAL = {j: SimpleNamespace(homing_offset=100 + i, range_min=889, range_max=3107) for i, j in enumerate(JOINT_NAMES)}
@@ -27,6 +27,7 @@ class FakeBus:
         self.dead = set(dead)             # joints that no longer answer
         self.reg = {j: {"Present_Position": 2000, "Operating_Mode": 0, "Torque_Enable": 0, "Present_Current": 0,
                         "Min_Position_Limit": 889, "Max_Position_Limit": 3107, "Homing_Offset": CAL[j].homing_offset,
+                        "Status": 0, "Present_Temperature": 30, "Torque_Limit": 1000, "Max_Torque_Limit": 1000,
                         "Overload_Torque": 80, "Protective_Torque": 20, "Protection_Current": 500,
                         "Protection_Time": 200, "Over_Current_Protection_Time": 200, "Lock": 1,
                         "P_Coefficient": 16, "I_Coefficient": 0, "D_Coefficient": 32} for j in JOINT_NAMES}
@@ -41,6 +42,8 @@ class FakeBus:
         if joint in self.dead:
             raise ConnectionError("no status packet")
         self.reg[joint][name] = value
+        if self.reg[joint]["Status"]:      # the real library: the write lands, then the fault bit in the reply raises
+            raise RuntimeError("[RxPacketError] Overload error!")
 
     def disable_torque(self, joint, num_retry=0):
         self.write("Torque_Enable", joint, 0)
@@ -127,6 +130,56 @@ def test_wrist_and_gripper_references_use_their_own_units():
     tol, unit = tooth_tolerance("gripper", gripper)
     assert unit == "% open" and 4.5 < tol < 5.2, "a tooth is 12% of the gripper's travel; the tolerance is under half of it"
     assert tooth_tolerance("wrist_flex", gripper) == (5.8, "deg")
+
+
+def test_fault_bytes_are_named():
+    assert fault_names(0) == "none" and fault_names(32) == "overload"
+    assert fault_names(36) == "overheating, overload" and "unknown bits 64" in fault_names(96)
+
+
+def test_a_ceiling_under_the_overload_level_is_refused():
+    bus = FakeBus()
+    assert ceiling_problems(bus, JOINT_NAMES) == []
+    bus.reg["elbow_flex"].update(Torque_Limit=600, Overload_Torque=80)      # 30 Dec: 60% ceiling, stock 80% level
+    problems = ceiling_problems(bus, JOINT_NAMES)
+    assert len(problems) == 1 and "elbow_flex" in problems[0] and "60%" in problems[0] and "80%" in problems[0]
+    bus.reg["elbow_flex"].update(Torque_Limit=1000, Max_Torque_Limit=500, Overload_Torque=50)   # the saved ceiling counts too
+    assert len(ceiling_problems(bus, JOINT_NAMES)) == 1
+    bus.reg["elbow_flex"]["Overload_Torque"] = 25                           # the bench servo: trips at 2 s under 40%
+    assert ceiling_problems(bus, JOINT_NAMES) == []
+
+
+def test_a_fault_at_startup_stops_the_start():
+    bus = FakeBus()
+    bus.reg["wrist_flex"]["Status"] = 32
+    problems = startup_problems(bus, CAL, JOINT_NAMES)
+    assert len(problems) == 1 and "wrist_flex reports a fault: overload" in problems[0]
+
+
+def test_one_garbled_fault_read_is_ignored_and_two_running_count():
+    watch = FaultWatch(JOINT_NAMES)
+    clean, tripped = {j: 0 for j in JOINT_NAMES}, {j: 0 for j in JOINT_NAMES} | {"elbow_flex": 32}
+    assert watch.update(tripped) == {} and watch.update(clean) == {}, "a single flagged read is not a fault"
+    assert watch.update(tripped) == {} and watch.update(tripped) == {"elbow_flex": 32}
+
+
+def test_a_tripped_servo_switches_the_whole_arm_off():
+    rig, bus = SO101Rig(), FakeBus()
+    rig.follower_bus = bus
+    for j in JOINT_NAMES:
+        bus.reg[j]["Torque_Enable"] = 1
+    bus.reg["elbow_flex"]["Status"] = 32          # from here every plain write to it raises, as on the bench
+    rig._health_at = -1.0
+    rig._watch_health()                           # first sighting: nothing yet
+    assert rig.follower_fault[JOINT_NAMES.index("elbow_flex")] == 32 and rig.follower_temp_c[0] == 30
+    rig._health_at = -1.0
+    try:
+        rig._watch_health()
+        raise AssertionError("a fault seen twice must stop the session")
+    except FaultShutdown as err:
+        assert "elbow_flex: overload" in str(err) and "EXCEPT" not in str(err)
+    assert all(bus.reg[j]["Torque_Enable"] == 0 for j in JOINT_NAMES), "every servo is off, the tripped one included"
+    assert rig.shutdown() == "torque-off"
 
 
 def test_a_joint_that_keeps_stalling_switches_the_arm_off():

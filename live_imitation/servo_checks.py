@@ -11,6 +11,10 @@ four minutes. Each check here would have stopped that on its own.
                      Catches a horn put back one tooth off, which is still inside the range.
   hold_problems      the first second after torque: no joint may pull hard just to hold still.
   StallWatch         while running: a joint that draws a lot for seconds without moving.
+  ceiling_problems   before torque: every joint's torque ceiling is above its overload level, or the
+                     servo's own cut-out can never trip (bench, 30 Dec: 20% under 25% pushed with no fault).
+  FaultWatch         while running: a servo that reports a fault in two reads running switches the arm off.
+  torque_off         works on a servo that has tripped: the library raises on its replies, the write still lands.
   set_elbow_cutout   in the servo itself: it drops its own torque when overloaded, which still
                      works when the program has hung, been killed or lost its cable.
 
@@ -31,6 +35,63 @@ RANGE_SLACK_DEG = 3.0        # a joint resting on its end stop reads a little pa
 REST_POSE_FILE = Path(__file__).resolve().parents[1] / "config" / "rest_pose.json"
 IDLE_MA = 60.0               # with torque off a servo draws nothing; more than this means something is driving it
 
+# The fault byte a servo sends in every reply, and keeps in its Status register, one bit per fault. Names from
+# the maker's driver (scservo_sdk). Only overload has been seen here: bench runs of 30 Dec, cleared by torque off.
+FAULT_BITS = {1: "supply voltage", 2: "angle sensor", 4: "overheating", 8: "over-current", 32: "overload"}
+
+
+def fault_names(byte: int) -> str:
+    byte = int(byte)
+    names = [name for bit, name in FAULT_BITS.items() if byte & bit]
+    unknown = byte & ~sum(FAULT_BITS)
+    return ", ".join(names + ([f"unknown bits {unknown}"] if unknown else [])) or "none"
+
+
+def write_through_fault(bus, register: str, joint: str, value: int, num_retry: int = 2) -> bool:
+    """Write to a servo that may have tripped. True if it flagged a fault. Raises only when it does not answer.
+
+    The library raises RuntimeError on a reply with a fault bit set, although the servo did carry the write out
+    (bench, 30 Dec: Torque_Enable 0 landed on a servo flagging overload). No reply at all is a ConnectionError.
+    """
+    try:
+        bus.write(register, joint, value, normalize=False, num_retry=num_retry)
+    except RuntimeError:
+        return True
+    return False
+
+
+def torque_off(bus, joint: str) -> None:
+    write_through_fault(bus, "Torque_Enable", joint, 0)
+    write_through_fault(bus, "Lock", joint, 0)
+
+
+def ceiling_problems(bus, joints: tuple[str, ...], num_retry: int = 3) -> list[str]:
+    """Joints whose torque ceiling is not above their overload level. Call after the ceilings are written."""
+    def read(register: str) -> dict:
+        return bus.sync_read(register, normalize=False, num_retry=num_retry)
+
+    working, saved, overload = read("Torque_Limit"), read("Max_Torque_Limit"), read("Overload_Torque")
+    problems = []
+    for j in joints:
+        ceiling = min(int(working[j]), int(saved[j])) / 10.0        # both are out of 1000; the overload level is in %
+        if int(overload[j]) >= ceiling:
+            problems.append(f"{j}: torque ceiling {ceiling:.0f}% is not above its overload level {int(overload[j])}%. "
+                            f"The servo could push at its ceiling for ever without tripping its own cut-out.")
+    return problems
+
+
+class FaultWatch:
+    """A fault counts when a joint reports it in two reads running: single garbled replies do happen."""
+
+    def __init__(self, joints: tuple[str, ...]):
+        self.joints = joints
+        self._last = {j: 0 for j in joints}
+
+    def update(self, status: dict) -> dict[str, int]:
+        confirmed = {j: int(status[j]) for j in self.joints if int(status[j]) and int(status[j]) & self._last[j]}
+        self._last = {j: int(status[j]) for j in self.joints}
+        return confirmed
+
 
 def startup_problems(bus, calibration: dict, joints: tuple[str, ...], num_retry: int = 3) -> list[str]:
     """What is wrong with the follower before torque comes on, one line each. Empty = safe to enable."""
@@ -39,6 +100,7 @@ def startup_problems(bus, calibration: dict, joints: tuple[str, ...], num_retry:
 
     position, mode, torque = read("Present_Position"), read("Operating_Mode"), read("Torque_Enable")
     low, high, zero, current = read("Min_Position_Limit"), read("Max_Position_Limit"), read("Homing_Offset"), read("Present_Current")
+    fault = read("Status")
     slack = RANGE_SLACK_DEG * TICKS_PER_DEG
     problems = []
     for j in joints:
@@ -54,6 +116,8 @@ def startup_problems(bus, calibration: dict, joints: tuple[str, ...], num_retry:
         if saved != file:
             problems.append(f"{j}: the servo's saved zero and limits {saved} differ from the calibration file's {file}. "
                             f"A replaced servo needs the calibration written to it.")
+        if fault[j]:
+            problems.append(f"{j} reports a fault: {fault_names(fault[j])}. Unplug the arm's power for a few seconds to clear it.")
         ma = (int(current[j]) & 0x7FFF) * MA_PER_UNIT
         if torque[j] == 0 and ma > IDLE_MA:
             problems.append(f"{j} draws {ma:.0f} mA with its torque off.")

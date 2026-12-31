@@ -29,7 +29,8 @@ import numpy as np
 
 from live_imitation.contact_capture import CONTACTS_FILE
 from live_imitation.servo_checks import (
-    StallWatch, hold_problems, protection_registers, rest_pose_problems, set_elbow_cutout, startup_problems,
+    FaultWatch, StallWatch, ceiling_problems, fault_names, hold_problems, protection_registers,
+    rest_pose_problems, set_elbow_cutout, startup_problems, torque_off,
 )
 from live_imitation.wrist_guard import guard_wrist, load_guard
 
@@ -310,6 +311,10 @@ class StallShutdown(RuntimeError):
     """A joint kept stalling, so the follower was switched off. The session ends through its normal exit path."""
 
 
+class FaultShutdown(StallShutdown):
+    """A servo reported a fault (overload, overheating, ...), so the follower was switched off."""
+
+
 class SO101Rig:
     """Direct FeetechMotorsBus wrapper for SO-101 leader + follower.
 
@@ -339,6 +344,10 @@ class SO101Rig:
         self._present_q: np.ndarray | None = None   # the follower's last read position, for the stall watch
         self._follower_cal = None
         self._stall_times: dict[str, list[float]] = {}
+        self.fault_watch = FaultWatch(JOINT_NAMES)
+        self.follower_fault = np.zeros(NUM_JOINTS, dtype=np.int32)            # each servo's fault byte, read 4 times a second
+        self.follower_temp_c = np.full(NUM_JOINTS, np.nan, dtype=np.float32)  # read once a second
+        self._health_at = self._temp_at = 0.0
 
     @staticmethod
     def _load_cal(path: Path):
@@ -476,6 +485,14 @@ class SO101Rig:
         else:
             print(f"Elbow's own protection settings (read only): {protection_registers(self.follower_bus, 'elbow_flex')}")
 
+        # A ceiling at or under the overload level switches the servo's own cut-out off without saying so.
+        problems = ceiling_problems(self.follower_bus, JOINT_NAMES, self.cfg.num_retry)
+        if problems:
+            print("\nThe follower's servos could not protect themselves. Torque stays off.")
+            for line in problems:
+                print(f"  - {line}")
+            raise SystemExit(1)
+
         # STS3215 SRAM register (addr 41): 1 kHz internal trapezoidal motion profiler.
         for j in JOINT_NAMES:
             self.follower_bus.write("Acceleration", j, self.cfg.follower_accel)
@@ -503,7 +520,7 @@ class SO101Rig:
         failed = []
         for j in JOINT_NAMES:
             try:
-                self.follower_bus.disable_torque(j, num_retry=2)
+                torque_off(self.follower_bus, j)     # lands on a servo that has tripped a protection too
             except Exception:
                 failed.append(j)
         self._follower_torque_on = bool(failed)
@@ -564,6 +581,32 @@ class SO101Rig:
                 self.release_follower()
                 raise StallShutdown(f"{j} stalled {len(recent)} times in 30 s: the follower's torque has been switched off.")
 
+    def _watch_health(self) -> None:
+        """Each servo's fault byte 4 times a second and its temperature once a second. A fault switches the arm off.
+
+        A tripped servo keeps pushing at its fallback torque until something switches it off (bench, 30 Dec), and
+        the plain reads the loop makes do not show the fault, so it has to be asked for.
+        """
+        now = time.monotonic()
+        if now - self._health_at < 0.25:
+            return
+        self._health_at = now
+        try:
+            status = self.follower_bus.sync_read("Status", normalize=False, num_retry=1)
+            if now - self._temp_at >= 1.0:
+                self._temp_at = now
+                temp = self.follower_bus.sync_read("Present_Temperature", normalize=False, num_retry=1)
+                self.follower_temp_c = np.array([float(temp[j]) for j in JOINT_NAMES], dtype=np.float32)
+        except Exception:
+            return                                   # a missed read is not a fault; the next one is 0.25 s away
+        self.follower_fault = np.array([int(status[j]) for j in JOINT_NAMES], dtype=np.int32)
+        confirmed = self.fault_watch.update(status)
+        if confirmed:
+            what = "; ".join(f"{j}: {fault_names(b)}" for j, b in confirmed.items())
+            failed = self.release_follower()
+            raise FaultShutdown(f"Servo fault ({what}). The follower's torque has been switched off"
+                                + (f" EXCEPT {', '.join(failed)}: UNPLUG THE ARM." if failed else "."))
+
     def read_follower_effort(self, watch: bool = True) -> tuple[np.ndarray, np.ndarray]:
         """Passive read of STS3215 Present_Load (% torque, signed) & Present_Current (mA).
 
@@ -588,6 +631,7 @@ class SO101Rig:
             return nan6, nan6
         if watch:
             self._watch_for_stalls(currents)     # outside the try: a stall shutdown must reach the loop
+            self._watch_health()
         return loads, currents
 
     def read_leader(self) -> np.ndarray:
@@ -627,7 +671,7 @@ class SO101Rig:
         if leader is not None and leader.is_connected:
             for j in JOINT_NAMES:
                 try:
-                    leader.disable_torque(j, num_retry=2)
+                    torque_off(leader, j)
                 except Exception:
                     pass
             self._leader_torque_on = False

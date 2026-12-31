@@ -666,7 +666,8 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
                         if standby_cmd is None:
                             standby_cmd = executor.last_cmd
                         if standby_log is not None:
-                            standby_log.write(t_start - session_t0, what, follower_q, standby_cmd, leader_q, loads_pct, currents_ma)
+                            standby_log.write(t_start - session_t0, what, follower_q, standby_cmd, leader_q, loads_pct, currents_ma,
+                                              getattr(rig, "follower_temp_c", None), getattr(rig, "follower_fault", None))
                         if push_win is not None and manual:
                             push_win.publish(follower_q, standby_cmd, loads_pct, currents_ma)
                 else:
