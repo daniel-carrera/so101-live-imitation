@@ -125,7 +125,7 @@ What the live script does about each:
 
 The replacement elbow was zeroed so that its rest stop reads what the old one read there; its far stop then came out 0.5° from the old limit, against 14.4° for one tooth of the horn, so recorded demonstrations keep their meaning. It runs at a 60% ceiling with the overload level at 55%. In the first session back, three or four Ethernet insertions by hand peaked at 0.66 A on the elbow, against 1.81 A in the session that damaged the gears.
 
-All of this has now run on the arm. [`scripts/servo_bench.py`](scripts/servo_bench.py) repeats the single-servo tests.
+On the arm, the checks have passed at start-up, a servo fault has switched both arms off, and an ordinary quit has left them limp. The refusals themselves have only been triggered in tests against a simulated servo. [`scripts/servo_bench.py`](scripts/servo_bench.py) repeats the single-servo tests.
 
 The reasoning behind each change, with the options that were rejected, is in [`DECISIONS.md`](DECISIONS.md).
 
