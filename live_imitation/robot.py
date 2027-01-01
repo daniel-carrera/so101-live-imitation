@@ -344,7 +344,7 @@ class SO101Rig:
         self._present_q: np.ndarray | None = None   # the follower's last read position, for the stall watch
         self._follower_cal = None
         self._stall_times: dict[str, list[float]] = {}
-        self.fault_watch = FaultWatch(JOINT_NAMES)
+        self.fault_watch = FaultWatch(JOINT_NAMES, expected={"gripper": 32})   # a held grip trips its overload by design
         self.follower_fault = np.zeros(NUM_JOINTS, dtype=np.int32)            # each servo's fault byte, read 4 times a second
         self.follower_temp_c = np.full(NUM_JOINTS, np.nan, dtype=np.float32)  # middle reading of the last second
         self.temp_filter = TempFilter()

@@ -81,15 +81,22 @@ def ceiling_problems(bus, joints: tuple[str, ...], num_retry: int = 3) -> list[s
 
 
 class FaultWatch:
-    """A fault counts when a joint reports it in two reads running: single garbled replies do happen."""
+    """A fault counts when a joint reports it in two reads running: single garbled replies do happen.
 
-    def __init__(self, joints: tuple[str, ...]):
+    `expected` names fault bits that are normal for a joint and never count, e.g. {"gripper": 32}: the gripper's
+    overload level is 25%, so every grip held for 2 s trips it and the servo holds on at its 20% fallback. That
+    is how it carries things (31 of 34 episodes on 28 Dec sat at 20%). Its other bits still count.
+    """
+
+    def __init__(self, joints: tuple[str, ...], expected: dict[str, int] | None = None):
         self.joints = joints
+        self._mask = {j: 0xFF & ~(expected or {}).get(j, 0) for j in joints}
         self._last = {j: 0 for j in joints}
 
     def update(self, status: dict) -> dict[str, int]:
-        confirmed = {j: int(status[j]) for j in self.joints if int(status[j]) and int(status[j]) & self._last[j]}
-        self._last = {j: int(status[j]) for j in self.joints}
+        now = {j: int(status[j]) & self._mask[j] for j in self.joints}
+        confirmed = {j: now[j] for j in self.joints if now[j] & self._last[j]}
+        self._last = now
         return confirmed
 
 

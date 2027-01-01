@@ -48,6 +48,7 @@ from live_imitation.robot import (
     SEAM_DECAY,
     SO101Rig,
     TakeoverStateMachine,
+    StallShutdown,
 )
 from live_imitation.viewer import (
     MODE_AUTO,
@@ -842,6 +843,10 @@ def run_live_session(cfg: LiveSessionConfig) -> dict:
     except KeyboardInterrupt:
         if in_episode:
             commit_episode(outcome_y=0)
+    except StallShutdown:                  # a stall or a servo fault switched the arm off: keep what led up to it
+        if in_episode:
+            commit_episode(outcome_y=0)
+        raise
     finally:
         mic.stop()
         for saver in snapshot_threads:

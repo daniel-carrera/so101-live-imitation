@@ -200,6 +200,28 @@ def test_the_logged_temperature_is_the_middle_of_the_last_second():
     assert rig.follower_temp_c[JOINT_NAMES.index("elbow_flex")] == 30
 
 
+def test_the_grippers_overload_is_normal_and_its_other_faults_are_not():
+    watch = FaultWatch(JOINT_NAMES, expected={"gripper": 32})
+    clean = {j: 0 for j in JOINT_NAMES}
+    for _ in range(3):
+        assert watch.update(clean | {"gripper": 32}) == {}, "a held grip trips the gripper's overload by design"
+    assert watch.update(clean | {"gripper": 32 | 4}) == {} and watch.update(clean | {"gripper": 32 | 4}) == {"gripper": 4}
+    assert watch.update(clean | {"elbow_flex": 32}) == {} and watch.update(clean | {"elbow_flex": 32}) == {"elbow_flex": 32}
+
+
+def test_a_gripping_arm_is_not_switched_off():
+    rig, bus = SO101Rig(), FakeBus()
+    rig.follower_bus = bus
+    for j in JOINT_NAMES:
+        bus.reg[j]["Torque_Enable"] = 1
+    bus.reg["gripper"]["Status"] = 32
+    for _ in range(3):
+        rig._health_at = -1.0
+        rig._watch_health()
+    assert all(bus.reg[j]["Torque_Enable"] == 1 for j in JOINT_NAMES)
+    assert rig.follower_fault[JOINT_NAMES.index("gripper")] == 32, "the fault byte is still recorded"
+
+
 def test_a_tripped_servo_switches_the_whole_arm_off():
     rig, bus = SO101Rig(), FakeBus()
     rig.follower_bus = bus
