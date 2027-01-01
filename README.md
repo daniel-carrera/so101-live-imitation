@@ -99,14 +99,33 @@ Nothing visible changes when the latch clicks, and the network sees only picture
 
 During insertion practice the elbow servo was damaged, and after its horn was re-mounted without re-zeroing it burnt out in about four minutes. It had read 42° outside its saved limits and pushed against the arm at its torque ceiling with no command from anyone.
 
-Bench tests on a spare STS3215 (firmware 3.10) then established:
+Tests on a spare STS3215 (firmware 3.10), first on the bench and then mounted as the new elbow, established:
 
 1. A goal outside the servo's saved limits is silently replaced by the nearest limit. The goal register still shows what was written.
 2. A servo sitting outside its limits drives to the limit by itself the moment torque comes on.
-3. With the torque ceiling below the overload level, the overload cut-out can never trip. At a 20% ceiling under a 25% level the servo pushed for the whole test with no fault.
-4. With the ceiling above the overload level, it trips after 2.0 seconds, then keeps pushing at its fallback level with torque still on until something switches it off.
+3. After power-up the goal register reads 0, so torque must never come on before a goal is written.
+4. With the torque ceiling below the overload level, the overload cut-out can never trip. At a 20% ceiling under a 25% level the servo pushed for the whole test with no fault.
+5. With the ceiling above the overload level, it trips after 2.0 to 2.1 seconds, then keeps pushing at its fallback level with torque still on. This was seen at 40% over 25% on the bench and at 60% over 55% on the arm, where the stalled elbow drew 1.1 A before the trip and 0.12 A after it.
+6. The overload fault clears by itself when the load goes away. The gripper, whose overload level is 25%, trips on every grip held for two seconds and carries things at its 20% fallback; in one session its fault came on for 15 and 18 seconds and cleared both times.
+7. A servo whose motor is being driven reports a wrong temperature in about 1 reading in 27. Each is a valid packet with no fault flagged, anywhere from 24 to 72 °C at a true 27 °C, and lasts about a millisecond. With the motor idle there were 5 wrong readings in 18,000.
 
-The live script now refuses to power an arm that fails any of these checks, switches the whole arm off on any servo fault, and leaves both arms limp on every exit. [`scripts/servo_bench.py`](scripts/servo_bench.py) repeats the tests. These checks pass their tests against a simulated servo; they have not yet been run on the arm.
+| Temperature readings, 9,000 per condition | Wrong |
+|---|---|
+| Torque off | 5 |
+| Torque on, motor idle | 0 |
+| Torque on, pushing at 7% drive | 335 |
+
+What the live script does about each:
+
+- It refuses to power an arm when a joint is outside its range, when a servo's saved zero or limits differ from the calibration file, when the arm does not read like an arm at rest, or when a torque ceiling is not above its overload level.
+- It writes every goal, and reads it back, before torque comes on, and switches torque off again if any joint pulls hard in the first second.
+- It reads every servo's fault byte four times a second and switches the whole arm off on a fault seen twice running. The gripper's overload is the one exception.
+- It uses the middle temperature reading of the last second, never a single one.
+- It leaves both arms limp on every exit.
+
+The replacement elbow was zeroed so that its rest stop reads what the old one read there; its far stop then came out 0.5° from the old limit, against 14.4° for one tooth of the horn, so recorded demonstrations keep their meaning. It runs at a 60% ceiling with the overload level at 55%. In the first session back, three or four Ethernet insertions by hand peaked at 0.66 A on the elbow, against 1.81 A in the session that damaged the gears.
+
+All of this has now run on the arm. [`scripts/servo_bench.py`](scripts/servo_bench.py) repeats the single-servo tests.
 
 The reasoning behind each change, with the options that were rejected, is in [`DECISIONS.md`](DECISIONS.md).
 
