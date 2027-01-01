@@ -27,7 +27,7 @@
     "elbow_flex": {
       "id": 3,
       "drive_mode": 0,
-      "homing_offset": 2043,
+      "homing_offset": -1928,
       "range_min": 889,
       "range_max": 3107
     },
