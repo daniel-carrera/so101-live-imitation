@@ -36,7 +36,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from elbow_test import FOLLOWER_PORT, IDS, MA_PER_UNIT, TICKS_PER_DEG, OneMotor, signed
-from live_imitation.servo_checks import PROTECTION_REGISTERS
+from live_imitation.servo_checks import PROTECTION_REGISTERS, TempFilter
 
 OUT_DIR = Path(__file__).resolve().parents[1] / "results" / "servo_bench"
 OTHER = ("Operating_Mode", "Min_Position_Limit", "Max_Position_Limit", "Homing_Offset", "Unloading_Condition",
@@ -168,7 +168,7 @@ def outside(motor: OneMotor) -> None:
 
 def stall(motor: OneMotor, ceiling: int, seconds: float, lead_deg: float, max_temp_c: int = MAX_TEMP_C) -> None:
     """Q3/Q4. Horn blocked, command lead_deg ahead, torque ceiling as given. Watch whether and when the drive drops."""
-    now_c = motor.read("Present_Temperature")
+    now_c = sorted(motor.read("Present_Temperature") for _ in range(7))[3]
     if now_c >= max_temp_c - 3:
         sys.exit(f"Not started: the servo is at {now_c} C and the test stops at {max_temp_c} C. Let it cool first.")
     old_limit = motor.read("Torque_Limit")
@@ -182,7 +182,7 @@ def stall(motor: OneMotor, ceiling: int, seconds: float, lead_deg: float, max_te
         sys.exit(f"Not started: position {start} and goal {goal} must both be inside the servo's limits {low}-{high}. "
                  f"Use a smaller --lead, or the other direction (a negative --lead).")
     log = Log(motor, f"stall_{ceiling}")
-    why, hot = f"{seconds:g} s reached", 0
+    why, temps, now_c = f"{seconds:g} s reached", TempFilter(), now_c
     try:
         motor.write("Goal_Position", start)
         motor.write("Torque_Limit", ceiling)
@@ -191,8 +191,10 @@ def stall(motor: OneMotor, ceiling: int, seconds: float, lead_deg: float, max_te
         t0 = time.perf_counter()
         while time.perf_counter() - t0 < seconds:
             r = log.row(motor)
-            hot = hot + 1 if r["temp_c"] >= max_temp_c else 0   # two in a row: one garbled reply read 81 C at 26 C
-            if hot >= 2:
+            # The middle reading of the last second. A driven servo reports a wrong temperature about 1 read
+            # in 27 (31 Dec): two wrong ones in a row, 55 and 40 C at a true 26, ended a run after 1.1 s.
+            now_c = temps.add(r["t_s"], r["temp_c"]) or now_c
+            if now_c >= max_temp_c:
                 why = f"{max_temp_c} C reached"
                 break
             if abs(r["pos"] - start) > 8 * TICKS_PER_DEG:
@@ -205,7 +207,6 @@ def stall(motor: OneMotor, ceiling: int, seconds: float, lead_deg: float, max_te
     rows = log.rows
     loads = [abs(r["load_pct"]) for r in rows]
     peak = max(loads)
-    dropped = next((r["t_s"] for r in rows if r["t_s"] > 0.3 and abs(r["load_pct"]) < 0.6 * peak), None)
     tripped = next((r for r in rows if r["fault"]), None)
     if tripped is not None:
         after = [r for r in rows if r["t_s"] > tripped["t_s"] + 0.3] or rows[-1:]
@@ -218,9 +219,14 @@ def stall(motor: OneMotor, ceiling: int, seconds: float, lead_deg: float, max_te
     print(f"Stopped: {why}. Ceiling {ceiling / 10:.0f}%; servo's overload level {overload}%, fallback {fallback}%.")
     print(f"  drive: peak {peak:.0f}%, at the end {loads[-1]:.0f}%   current: peak {max(abs(r['current_ma']) for r in rows):.0f} mA, "
           f"at the end {abs(rows[-1]['current_ma']):.0f} mA")
-    print(f"  status at the end {rows[-1]['status']} (0 = no fault), torque switch {rows[-1]['torque_on']}, {rows[-1]['temp_c']} C")
-    print(f"  -> the drive dropped at {dropped:.1f} s: the cut-out tripped" if dropped is not None
-          else f"  -> the drive never dropped in {rows[-1]['t_s']:.1f} s: no cut-out at this ceiling")
+    print(f"  status at the end {rows[-1]['status']} (0 = no fault), torque switch {rows[-1]['torque_on']}, {now_c:.0f} C")
+    if tripped is not None:
+        print(f"  -> the cut-out tripped at {tripped['t_s']:.1f} s")
+    elif peak < overload:
+        print(f"  -> the drive peaked at {peak:.0f}%, under the overload level {overload}%: the servo was not stalled, "
+              f"so this run says nothing about the cut-out")
+    else:
+        print(f"  -> no fault in {rows[-1]['t_s']:.1f} s at up to {peak:.0f}% drive: no cut-out at this ceiling")
 
 
 def main() -> None:

@@ -14,6 +14,8 @@ four minutes. Each check here would have stopped that on its own.
   ceiling_problems   before torque: every joint's torque ceiling is above its overload level, or the
                      servo's own cut-out can never trip (bench, 30 Dec: 20% under 25% pushed with no fault).
   FaultWatch         while running: a servo that reports a fault in two reads running switches the arm off.
+  TempFilter         the middle temperature reading of the last second: a driven servo reports a wrong one
+                     about 1 time in 27 (bench, 31 Dec).
   torque_off         works on a servo that has tripped: the library raises on its replies, the write still lands.
   set_elbow_cutout   in the servo itself: it drops its own torque when overloaded, which still
                      works when the program has hung, been killed or lost its cable.
@@ -91,6 +93,30 @@ class FaultWatch:
         confirmed = {j: int(status[j]) for j in self.joints if int(status[j]) and int(status[j]) & self._last[j]}
         self._last = {j: int(status[j]) for j in self.joints}
         return confirmed
+
+
+class TempFilter:
+    """The middle temperature reading of the last `window_s` seconds.
+
+    A servo whose motor is being driven reports a wrong temperature in about 1 read in 27: a valid packet,
+    fault byte 0, any value from 24 to 72 C at a true 27 C, lasting about 1 ms (bench, 31 Dec 2026; none with
+    the motor idle). Nearly all are too high, so with an even count the lower of the two middle readings is used.
+    `add` takes one number or one per joint and returns the filtered value, or None until `min_count` readings
+    are in the window.
+    """
+
+    def __init__(self, window_s: float = 1.0, min_count: int = 3):
+        self.window_s, self.min_count = window_s, min_count
+        self._readings: list[tuple[float, np.ndarray]] = []
+
+    def add(self, now: float, value) -> np.ndarray | float | None:
+        self._readings.append((now, np.asarray(value, dtype=np.float32)))
+        self._readings = [(t, v) for t, v in self._readings if now - t <= self.window_s]
+        if len(self._readings) < self.min_count:
+            return None
+        ordered = np.sort(np.stack([v for _, v in self._readings]), axis=0)
+        middle = ordered[(len(ordered) - 1) // 2]
+        return float(middle) if middle.ndim == 0 else middle
 
 
 def startup_problems(bus, calibration: dict, joints: tuple[str, ...], num_retry: int = 3) -> list[str]:

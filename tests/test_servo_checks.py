@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from live_imitation.robot import JOINT_NAMES, FaultShutdown, SO101Rig, StallShutdown
 from live_imitation.servo_checks import (
-    ELBOW_CUTOUT, FaultWatch, StallWatch, ceiling_problems, fault_names, hold_problems, rest_pose_problems, set_elbow_cutout, startup_problems, tooth_tolerance,
+    ELBOW_CUTOUT, FaultWatch, StallWatch, TempFilter, ceiling_problems, fault_names, hold_problems, rest_pose_problems, set_elbow_cutout, startup_problems, tooth_tolerance,
 )
 
 CAL = {j: SimpleNamespace(homing_offset=100 + i, range_min=889, range_max=3107) for i, j in enumerate(JOINT_NAMES)}
@@ -163,6 +163,43 @@ def test_one_garbled_fault_read_is_ignored_and_two_running_count():
     assert watch.update(tripped) == {} and watch.update(tripped) == {"elbow_flex": 32}
 
 
+def test_wrong_temperature_readings_from_a_driven_servo_are_ignored():
+    # The run of 31 Dec: 26 C every 24 ms, then 55 and 40 on the last two samples. It stopped at "40 C reached".
+    temps, out = TempFilter(), None
+    for i, c in enumerate([26] * 40 + [55, 40]):
+        out = temps.add(i * 0.024, c)
+    assert out == 26
+    # One read in four wrong, far worse than the 1 in 27 measured, and still the true value.
+    temps = TempFilter()
+    assert {temps.add(i * 0.024, 72 if i % 4 == 0 else 27) for i in range(100)} - {None} == {27}
+
+
+def test_a_real_temperature_rise_gets_through_within_a_second():
+    temps = TempFilter()
+    for i in range(50):
+        temps.add(i * 0.02, 30)
+    rising = [temps.add(1.0 + i * 0.02, 60) for i in range(50)]
+    assert rising[0] == 30 and rising[-1] == 60
+    assert rising.index(60) * 0.02 <= 0.6, "the middle reading follows a real rise in about half a second"
+
+
+def test_the_temperature_filter_waits_for_three_readings_and_takes_the_lower_middle():
+    temps = TempFilter()
+    assert temps.add(0.0, [30, 31]) is None and temps.add(0.25, [30, 70]) is None
+    assert list(temps.add(0.5, [64, 31])) == [30, 31]
+    assert list(temps.add(0.75, [55, 66])) == [30, 31], "four readings, two of them wrong: the lower middle one"
+
+
+def test_the_logged_temperature_is_the_middle_of_the_last_second():
+    rig, bus = SO101Rig(), FakeBus()
+    rig.follower_bus = bus
+    for c in (30, 68, 30):                        # one wrong reading among three
+        bus.reg["elbow_flex"]["Present_Temperature"] = c
+        rig._health_at = -1.0
+        rig._watch_health()
+    assert rig.follower_temp_c[JOINT_NAMES.index("elbow_flex")] == 30
+
+
 def test_a_tripped_servo_switches_the_whole_arm_off():
     rig, bus = SO101Rig(), FakeBus()
     rig.follower_bus = bus
@@ -171,7 +208,8 @@ def test_a_tripped_servo_switches_the_whole_arm_off():
     bus.reg["elbow_flex"]["Status"] = 32          # from here every plain write to it raises, as on the bench
     rig._health_at = -1.0
     rig._watch_health()                           # first sighting: nothing yet
-    assert rig.follower_fault[JOINT_NAMES.index("elbow_flex")] == 32 and rig.follower_temp_c[0] == 30
+    assert rig.follower_fault[JOINT_NAMES.index("elbow_flex")] == 32
+    assert np.isnan(rig.follower_temp_c[0]), "one temperature reading is not yet trusted"
     rig._health_at = -1.0
     try:
         rig._watch_health()

@@ -29,7 +29,8 @@ import numpy as np
 
 from live_imitation.contact_capture import CONTACTS_FILE
 from live_imitation.servo_checks import (
-    FaultWatch, StallWatch, ceiling_problems, fault_names, hold_problems, protection_registers,
+    FaultWatch,
+    TempFilter, StallWatch, ceiling_problems, fault_names, hold_problems, protection_registers,
     rest_pose_problems, set_elbow_cutout, startup_problems, torque_off,
 )
 from live_imitation.wrist_guard import guard_wrist, load_guard
@@ -346,8 +347,9 @@ class SO101Rig:
         self._stall_times: dict[str, list[float]] = {}
         self.fault_watch = FaultWatch(JOINT_NAMES)
         self.follower_fault = np.zeros(NUM_JOINTS, dtype=np.int32)            # each servo's fault byte, read 4 times a second
-        self.follower_temp_c = np.full(NUM_JOINTS, np.nan, dtype=np.float32)  # read once a second
-        self._health_at = self._temp_at = 0.0
+        self.follower_temp_c = np.full(NUM_JOINTS, np.nan, dtype=np.float32)  # middle reading of the last second
+        self.temp_filter = TempFilter()
+        self._health_at = 0.0
 
     @staticmethod
     def _load_cal(path: Path):
@@ -582,7 +584,7 @@ class SO101Rig:
                 raise StallShutdown(f"{j} stalled {len(recent)} times in 30 s: the follower's torque has been switched off.")
 
     def _watch_health(self) -> None:
-        """Each servo's fault byte 4 times a second and its temperature once a second. A fault switches the arm off.
+        """Each servo's fault byte and temperature 4 times a second. A fault switches the arm off.
 
         A tripped servo keeps pushing at its fallback torque until something switches it off (bench, 30 Dec), and
         the plain reads the loop makes do not show the fault, so it has to be asked for.
@@ -593,13 +595,13 @@ class SO101Rig:
         self._health_at = now
         try:
             status = self.follower_bus.sync_read("Status", normalize=False, num_retry=1)
-            if now - self._temp_at >= 1.0:
-                self._temp_at = now
-                temp = self.follower_bus.sync_read("Present_Temperature", normalize=False, num_retry=1)
-                self.follower_temp_c = np.array([float(temp[j]) for j in JOINT_NAMES], dtype=np.float32)
+            temp = self.follower_bus.sync_read("Present_Temperature", normalize=False, num_retry=1)
         except Exception:
             return                                   # a missed read is not a fault; the next one is 0.25 s away
         self.follower_fault = np.array([int(status[j]) for j in JOINT_NAMES], dtype=np.int32)
+        middle = self.temp_filter.add(now, [float(temp[j]) for j in JOINT_NAMES])   # single reads are often wrong
+        if middle is not None:
+            self.follower_temp_c = middle
         confirmed = self.fault_watch.update(status)
         if confirmed:
             what = "; ".join(f"{j}: {fault_names(b)}" for j, b in confirmed.items())
