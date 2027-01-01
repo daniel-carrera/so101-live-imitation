@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from live_imitation.robot import JOINT_NAMES, FaultShutdown, SO101Rig, StallShutdown
 from live_imitation.servo_checks import (
-    ELBOW_CUTOUT, FaultWatch, StallWatch, TempFilter, ceiling_problems, fault_names, hold_problems, rest_pose_problems, set_elbow_cutout, startup_problems, tooth_tolerance,
+    FaultWatch, StallWatch, TempFilter, ceiling_problems, fault_names, hold_problems, rest_pose_problems, startup_problems, tooth_tolerance,
 )
 
 CAL = {j: SimpleNamespace(homing_offset=100 + i, range_min=889, range_max=3107) for i, j in enumerate(JOINT_NAMES)}
@@ -285,20 +285,6 @@ def test_a_stalled_joint_is_sent_where_it_is():
     cmd = rig.send_follower(target, present)
     assert cmd[2] == 0.0 and sent["elbow_flex"] == 0.0, "the stalled elbow stays put"
     assert cmd[1] == 10.0 and cmd[5] == 10.0, "the other joints still follow"
-
-
-def test_elbow_cutout_is_set_and_sits_under_the_ceiling():
-    bus = FakeBus()
-    bus.reg["elbow_flex"]["Torque_Enable"] = 1
-    lines = set_elbow_cutout(bus, torque_ceiling=600)
-    assert {k: bus.reg["elbow_flex"][k] for k in ELBOW_CUTOUT} == ELBOW_CUTOUT
-    assert bus.reg["shoulder_lift"]["Overload_Torque"] == 80, "only the elbow is changed"
-    assert "changed from" in lines[0] and len(set_elbow_cutout(bus, 600)) == 1, "a second start changes nothing"
-    try:
-        set_elbow_cutout(bus, torque_ceiling=500)
-        raise AssertionError("a ceiling at the overload level was accepted")
-    except ValueError:
-        pass
 
 
 def test_shutdown_leaves_nothing_powered_even_when_a_servo_is_dead():

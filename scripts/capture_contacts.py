@@ -28,6 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from live_imitation.contact_capture import CONTACTS_FILE, ContactLog, StillWindow
 from live_imitation.robot import FOLLOWER_PORT, JOINT_NAMES, MicVoiceTrigger, RawKeyboard, SO101Rig
+from live_imitation.servo_checks import torque_off
 
 KEPT_SOUND = "/System/Library/Sounds/Glass.aiff"
 REFUSED_SOUND = "/System/Library/Sounds/Basso.aiff"
@@ -62,18 +63,6 @@ def read_deg(bus) -> np.ndarray:
     return np.array([pos[j] for j in JOINT_NAMES], dtype=np.float64)
 
 
-def hold_here(bus) -> bool:
-    """Goal <- where the arm is (raw ticks, checked by reading back), then torque on: no joint jumps."""
-    present = bus.sync_read("Present_Position", normalize=False, num_retry=3)
-    bus.sync_write("Goal_Position", present, normalize=False)
-    time.sleep(0.03)
-    readback = bus.sync_read("Goal_Position", normalize=False, num_retry=3)
-    if any(readback[j] != present[j] for j in JOINT_NAMES):
-        return False
-    bus.enable_torque()
-    return True
-
-
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--out", type=Path, default=CONTACTS_FILE)
@@ -83,7 +72,6 @@ def main() -> int:
     ap.add_argument("--mic-device", default=None, help="audio input device name or index")
     ap.add_argument("--mic-thresh", type=float, default=None, help="microphone threshold (omit to calibrate)")
     ap.add_argument("--still-deg", type=float, default=1.5, help="most a joint may move in the last third of a second (default 1.5)")
-    ap.add_argument("--limp-on-exit", action="store_true", help="leave the follower limp at the end instead of holding its pose")
     args = ap.parse_args()
 
     if args.fresh and args.out.exists():
@@ -158,10 +146,14 @@ def main() -> int:
         pass
     finally:
         mic.stop()
-        if args.limp_on_exit:
-            arm = "limp"
-        else:
-            arm = "holding its pose" if hold_here(bus) else "LIMP (the goal could not be set: torque left off)"
+        # Always limp at the end: a servo is never left powered with no program watching it (30 Dec).
+        stuck = []
+        for j in JOINT_NAMES:
+            try:
+                torque_off(bus, j)
+            except Exception:
+                stuck.append(j)
+        arm = f"STILL POWERED: {', '.join(stuck)}. UNPLUG THE ARM" if stuck else "limp"
         bus.disconnect(disable_torque=False)
 
     print(f"\n{len(log.points)} poses in {args.out}. Follower: {arm}.")

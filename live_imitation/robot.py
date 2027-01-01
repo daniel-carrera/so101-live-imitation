@@ -31,7 +31,7 @@ from live_imitation.contact_capture import CONTACTS_FILE
 from live_imitation.servo_checks import (
     FaultWatch,
     TempFilter, StallWatch, ceiling_problems, fault_names, hold_problems, protection_registers,
-    rest_pose_problems, set_elbow_cutout, startup_problems, torque_off,
+    rest_pose_problems, startup_problems, torque_off,
 )
 from live_imitation.wrist_guard import guard_wrist, load_guard
 
@@ -295,7 +295,6 @@ class RigConfig:
     max_step_deg: float = 15.0
     follower_accel: int = 254  # STS3215 stock; 40 was used in session 225010
     rest_check: bool = True        # at startup the joints that rest on a stop must read their rest values (config/rest_pose.json)
-    elbow_cutout: bool = False     # write the elbow's overload cut-out into the servo. Off until scripts/servo_bench.py confirms what it does
     hold_check_ma: float = 500.0   # first second after torque on: a joint drawing more than this just to hold still stops the start
     stall_ma: float = 700.0        # while running: a joint above this for stall_s without moving is commanded to where it is
     stall_s: float = 3.0
@@ -481,11 +480,8 @@ class SO101Rig:
         if set_to != int(self.cfg.elbow_torque_limit):
             raise RuntimeError(f"Elbow torque limit reads {set_to}, not {self.cfg.elbow_torque_limit} — refusing to enable torque!")
         print(f"Elbow torque limit: {set_to / 10:.0f}% of full drive")
-        if self.cfg.elbow_cutout:
-            for line in set_elbow_cutout(self.follower_bus, int(self.cfg.elbow_torque_limit)):
-                print(line)
-        else:
-            print(f"Elbow's own protection settings (read only): {protection_registers(self.follower_bus, 'elbow_flex')}")
+        # The overload level, fallback and current limit live in the servo (set and seen to trip, Gate 14).
+        print(f"Elbow's own protection settings (read only): {protection_registers(self.follower_bus, 'elbow_flex')}")
 
         # A ceiling at or under the overload level switches the servo's own cut-out off without saying so.
         problems = ceiling_problems(self.follower_bus, JOINT_NAMES, self.cfg.num_retry)

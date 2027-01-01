@@ -17,8 +17,6 @@ four minutes. Each check here would have stopped that on its own.
   TempFilter         the middle temperature reading of the last second: a driven servo reports a wrong one
                      about 1 time in 27 (bench, 31 Dec).
   torque_off         works on a servo that has tripped: the library raises on its replies, the write still lands.
-  set_elbow_cutout   in the servo itself: it drops its own torque when overloaded, which still
-                     works when the program has hung, been killed or lost its cable.
 
 Everything takes the bus as an argument, so the tests run it against a fake one.
 """
@@ -225,36 +223,3 @@ PROTECTION_REGISTERS = ("Max_Torque_Limit", "Torque_Limit", "Overload_Torque", "
 def protection_registers(bus, joint: str) -> dict[str, int]:
     """Read-only: how this servo is set to protect itself."""
     return {name: int(bus.read(name, joint, normalize=False)) for name in PROTECTION_REGISTERS}
-
-
-# NOT applied by default (RigConfig.elbow_cutout): what these registers do has not been confirmed on a servo yet.
-# scripts/servo_bench.py is the test. Until it has been run, the program's own checks are what protect the elbow.
-# The servo's own overload cut-out for the elbow. Overload_Torque must sit BELOW the torque ceiling, or a
-# stall at the ceiling never reaches it (that is what let the 30 Dec stall run for minutes at a 60% ceiling).
-ELBOW_CUTOUT = {"Overload_Torque": 50,       # % load that counts as overloaded
-                "Protective_Torque": 20,     # % the servo falls back to once overloaded for Protection_Time
-                "Protection_Current": 230}   # x 6.5 mA = 1.5 A: above this for Over_Current_Protection_Time, torque is cut
-
-
-def set_elbow_cutout(bus, torque_ceiling: int, joint: str = "elbow_flex") -> list[str]:
-    """Set the elbow's overload cut-out (saved in the servo). Returns lines describing what it found and did.
-
-    Call with the servo's torque off: these are saved settings and the servo only accepts them unlocked.
-    """
-    if ELBOW_CUTOUT["Overload_Torque"] * 10 >= torque_ceiling:
-        raise ValueError(f"The torque ceiling ({torque_ceiling / 10:.0f}%) must be above the overload level "
-                         f"({ELBOW_CUTOUT['Overload_Torque']}%), or the cut-out can never trip.")
-    lines = []
-    found = {name: int(bus.read(name, joint, normalize=False)) for name in ELBOW_CUTOUT}
-    if found != ELBOW_CUTOUT:
-        bus.disable_torque(joint)            # also unlocks the saved settings
-        for name, value in ELBOW_CUTOUT.items():
-            bus.write(name, joint, value, normalize=False)
-        now = {name: int(bus.read(name, joint, normalize=False)) for name in ELBOW_CUTOUT}
-        if now != ELBOW_CUTOUT:
-            raise RuntimeError(f"{joint}: overload cut-out reads {now} after writing {ELBOW_CUTOUT}.")
-        lines.append(f"{joint} overload cut-out changed from {found} to {ELBOW_CUTOUT}")
-    times = {name: int(bus.read(name, joint, normalize=False)) for name in ("Protection_Time", "Over_Current_Protection_Time")}
-    lines.append(f"{joint} cut-out: overload {ELBOW_CUTOUT['Overload_Torque']}% -> {ELBOW_CUTOUT['Protective_Torque']}%, "
-                 f"over-current {ELBOW_CUTOUT['Protection_Current'] * MA_PER_UNIT / 1000:.1f} A; servo timers {times}")
-    return lines
